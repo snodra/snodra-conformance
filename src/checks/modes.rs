@@ -52,6 +52,10 @@ pub async fn shared(run: Run) -> CheckResult {
     let spec = run.spec(vec![hub.clone()]);
     let _sut = run.launch(&spec)?;
     echo_until_ready(&sender, run.startup()).await?;
+    // The service registers first and the runner second (the order of the runs before the
+    // catalogue was the reverse): with a catalogue on, the second owner of a shared type must
+    // declare the first one's contract, which only exists once the service is live. With the
+    // catalogue off nothing is read and the runner registers without contracts, as before.
     let owner = Peer::connect(
         &hub,
         Registration {

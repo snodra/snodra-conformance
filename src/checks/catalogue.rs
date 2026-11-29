@@ -16,7 +16,7 @@ use super::{CheckResult, OrFail, Problem, Run, SutRef, ensure, ms, requests_of, 
 use crate::catalogue::{self, Live};
 use crate::fake_hub::{FakeHub, Session};
 use crate::peer::{self, Peer, Registration};
-use crate::proto::{ContractKind, Register, Request};
+use crate::proto::{ContractKind, Register, Request, RequestMode};
 use crate::wire;
 
 const SCHEMA_VERSION: &str = "snodra-schema-version";
@@ -305,6 +305,19 @@ pub async fn version_headers(run: Run) -> CheckResult {
         "requests of the service without both version headers, or with another version than the target's: {}",
         wrong.join("; ")
     );
+    let types: BTreeSet<&str> = sent.iter().map(|r| r.r#type.as_str()).collect();
+    for t in ["conformance.runner.Probe", "conformance.runner.ProbeQuery"] {
+        ensure!(
+            types.contains(t),
+            "no {t} request reached the hub (saw {types:?}): the headers of a command and of a query are both looked at"
+        );
+    }
+    ensure!(
+        sent.iter()
+            .any(|r| r.r#type == "conformance.runner.Probe"
+                && wire::json(&r.payload)["relay"] == true),
+        "the request a handler sent while it handled conformance.Relay (a nested request, payload {{\"relay\": true}}) never reached the hub: nested requests carry the version headers too"
+    );
     let modes: BTreeSet<String> = sent.iter().map(|r| wire::mode_name(r.mode)).collect();
     let via_hub = requests_of(s, VERSIONED);
     if via_hub.is_empty() {
@@ -473,6 +486,12 @@ pub async fn contract_refused(run: Run) -> CheckResult {
 }
 
 pub async fn catalogue(run: Run) -> CheckResult {
+    // What the service declares, read off a fake hub first: the live catalogue is compared to it.
+    let declared = {
+        let (reg, rig) = declared_by_the_service(&run).await?;
+        drop(rig);
+        reg
+    };
     let hub = run.hub();
     let sender = Peer::connect(
         &hub,
@@ -519,6 +538,7 @@ pub async fn catalogue(run: Run) -> CheckResult {
         "the hub lists no type for instance {}",
         spec.instance
     );
+    let topology = peer::topology(&hub).await.map_err(Problem::Fail)?;
     let mine: Vec<&crate::proto::CatalogEntry> = entries
         .iter()
         .filter(|e| e.instances.contains(&spec.instance))
@@ -542,6 +562,40 @@ pub async fn catalogue(run: Run) -> CheckResult {
         } else {
             ContractKind::Query
         };
+        match declared.contracts.iter().find(|c| c.r#type == *t) {
+            Some(c) => {
+                let (declared_at, live_at) = (
+                    (version(c.payload_version), version(c.response_version)),
+                    (version(e.payload_version), version(e.response_version)),
+                );
+                if declared_at != live_at {
+                    wrong.push(format!(
+                        "{t} is declared at (payload {}, response {}) and live at (payload {}, response {})",
+                        declared_at.0, declared_at.1, live_at.0, live_at.1
+                    ));
+                }
+            }
+            None => wrong.push(format!(
+                "{t} is handled but has no contract in the Register"
+            )),
+        }
+        let shared_live = topology
+            .types
+            .iter()
+            .find(|o| o.r#type == *t)
+            .is_some_and(|o| o.shared);
+        let shared_declared = declared.shared_query_types.iter().any(|d| d == t);
+        if shared_live != shared_declared {
+            wrong.push(format!(
+                "{t} is {} in the Register and {} in the hub's topology",
+                if shared_declared {
+                    "shared"
+                } else {
+                    "exclusive"
+                },
+                if shared_live { "shared" } else { "exclusive" }
+            ));
+        }
         if e.kind != kind as i32 {
             wrong.push(format!(
                 "{t} is {} in the catalogue, {} in the instance's lists",
@@ -584,6 +638,41 @@ pub async fn catalogue(run: Run) -> CheckResult {
         "Catalog.List does not show the service's contracts as it declared them: {}",
         wrong.join("; ")
     );
+    // The subscription flag is not in the catalogue; the hub shows it by refusing the wrong mode.
+    let mut checked = 0;
+    for t in &handled {
+        let subscription = declared.subscription_query_types.iter().any(|d| d == t);
+        if me.command_types.iter().any(|c| c == t) {
+            continue;
+        }
+        let (mode, label) = if subscription {
+            (RequestMode::Unary, "a unary request to a subscription type")
+        } else {
+            (
+                RequestMode::Subscription,
+                "a subscription to a type that is not one",
+            )
+        };
+        let answer = sender
+            .request(
+                wire::request_mode(&wire::new_id(), t, &json!({}), mode, 0),
+                Duration::from_secs(5),
+            )
+            .await;
+        let refused = answer.error.as_ref().map(|e| e.code)
+            == Some(crate::proto::ErrorCode::InvalidRequest as i32);
+        if !refused {
+            wrong.push(format!(
+                "{t}: {label} was not refused with INVALID_REQUEST, so the hub's flag for it differs from the Register's (subscription: {subscription})"
+            ));
+        }
+        checked += 1;
+    }
+    ensure!(
+        wrong.is_empty(),
+        "the hub's view of the subscription flags differs from the Register: {}",
+        wrong.join("; ")
+    );
     // The hub routes by the two headers to the exact contract: a request that names (2, 3) reaches
     // the service only if the service declared those versions and sends them itself.
     let out = super::outcome(
@@ -600,7 +689,7 @@ pub async fn catalogue(run: Run) -> CheckResult {
         "a send of {VERSIONED} through the hub, which routes by (payload 2, response 3), failed: {out}"
     );
     Ok(format!(
-        "Catalog.List shows all {} types of instance {} under service {service}, with kind and a payload and a response schema each; {VERSIONED} live at (payload 2, response 3) and reached through the hub by its version headers",
+        "Catalog.List shows all {} types of instance {} under service {service}, with kind, versions, shared flag and a payload and a response schema each, as the Register declared them; the hub's subscription flag agrees for {checked} query types; {VERSIONED} live at (payload 2, response 3) and reached through the hub by its version headers",
         handled.len(),
         spec.instance
     ))
