@@ -13,13 +13,13 @@ LANGUAGES=go,python interop/run.sh --profile stores   # the brokers and stores, 
 ```
 
 It needs Docker with compose (it builds four images and starts the hub image
-`snodra/snodra-server:${SNODRA_SERVER_VERSION:-0.6.0}`) and a Rust toolchain for the driver. It prints one
+`snodra/snodra-server:${SNODRA_SERVER_VERSION:-0.8.0}`) and a Rust toolchain for the driver. It prints one
 line per exchange and stops everything it started.
 
 Every exchange runs through the hub and must pass. With the four official services the last line reads:
 
 ```text
-interop: 4 languages, 32 exchanges passed through the hub, trace <id>
+interop: 4 languages, 36 exchanges passed through the hub, trace <id>
 ```
 
 **Read the summary line, not only the exit code**, when a service answers its own types in-process (see "Sends
@@ -33,12 +33,18 @@ exchange into a failure with a non-zero exit. Two runs on one host need differen
 | Image | Built from |
 |---|---|
 | `images/rust` | `reference-service` of this repository, on the `snodra-messaging` release pinned in `Cargo.lock` |
-| `images/kotlin` | `examples/conformance-service` of [snodra-messaging](https://github.com/snodra/snodra-messaging) at the tag `KOTLIN_REF` (default `v0.6.1`) |
-| `images/go` | `examples/conformance-service` of [snodra-messaging-go](https://github.com/snodra/snodra-messaging-go) at the tag `GO_REF` (default `v0.7.0`) |
-| `images/python` | `examples/conformance-service` of [snodra-messaging-python](https://github.com/snodra/snodra-messaging-python) at the tag `PYTHON_REF` (default `v0.8.0`) |
+| `images/kotlin` | `examples/conformance-service` of [snodra-messaging](https://github.com/snodra/snodra-messaging) at the ref `KOTLIN_REF` (default `main`) |
+| `images/go` | `examples/conformance-service` of [snodra-messaging-go](https://github.com/snodra/snodra-messaging-go) at the ref `GO_REF` (default `main`) |
+| `images/python` | `examples/conformance-service` of [snodra-messaging-python](https://github.com/snodra/snodra-messaging-python) at the ref `PYTHON_REF` (default `main`) |
 
-The harness runs the released tags of the three published libraries (Go, Kotlin, Python) by default, and
-the Rust reference service on the `snodra-messaging` release this repository pins.
+The hub runs with its schema catalogue on, so every service declares the shared schemas of
+[`contract/overrides/`](../contract/overrides/) (see [the conformance contract](../docs/contract.md#shared-schemas)): that is
+what lets four languages serve one type under one service name. The Go, Kotlin and Python images build `main` of their
+library until the next release of each (the commits that declare the shared schemas, `ci: the conformance service declares
+the shared schemas`, touch the examples only and cut no release); `GO_REF`, `KOTLIN_REF` and `PYTHON_REF` pin a tag or a
+commit (a full SHA: a git build context takes no short one). The stores profile still builds the released tags `v0.12.1`
+(Go) and `v0.12.3` (Python), which carry the level-4 probe. The Rust reference service builds on the `snodra-messaging`
+release this repository pins.
 
 `GO_SRC`, `KOTLIN_SRC` and `PYTHON_SRC` name a local checkout instead of a ref
 (`GO_SRC=~/src/snodra-messaging-go interop/run.sh`).
@@ -71,13 +77,22 @@ the Rust reference service on the `snodra-messaging` release this repository pin
    of the run's trace. The token is a signed compact JWT that no service can verify: without a JWKS a
    service only carries it on, and every library answers `UNAUTHENTICATED` for a `Bearer` value that is
    not one, even for a handler that needs no caller.
+8. The hub's schema catalogue (`Catalog.List`, on by default in the hub image; the driver fails when it is off). Every
+   language declares the shared schemas of [`contract/overrides/`](../contract/overrides/), so each of the ten types
+   all four serve (`Echo`, `EchoQuery`, `Emit`, `Outcome`, `Relay`, `Send`, `SharedQuery`, `Stream`, `View`, `Watch`) is
+   **one live contract** at version 1, served by `conformance-interop` and by the four instances; `conformance.Versioned` is
+   one contract at (payload 2, response 3) served by all four. Then the driver, as a raw peer of another service
+   (`conformance-interop-raw`), declares `conformance.SharedQuery` with the live schema: it is accepted and the contract
+   shows two services and five instances. A third raw peer declares the same type and version with a different schema:
+   the hub refuses it with `FAILED_PRECONDITION` ("already has a live definition with a different schema"). The
+   cross-language case needs no example type in the libraries: the second service is the driver's raw hub client.
 
 ## The stores profile
 
 `interop/run.sh --profile stores` proves the shared **brokers and stores** instead of the hub's routing,
 and then drives the hub's **processor control plane** against the two services. It currently supports
 `LANGUAGES=go,python` only: the Kotlin and Rust store-interop services do not exist yet (see "Known
-limits"). The saga scenarios run from the released tags: Go `v0.7.0` and Python `v0.8.0` carry the
+limits"). The saga scenarios run from the released tags: Go `v0.12.1` and Python `v0.12.3` carry the
 level-4 probe and its saga commands.
 
 ```sh
@@ -201,7 +216,7 @@ commands publish the events, read the shared saga state/dispatch/lease and the l
 A raw probe subscription to each family source records a published `snodra.SagaCommandFailed` (the
 notice is local, so it stays empty) and, on RabbitMQ, a second subscription reads the dead-letter
 source. `images/store-go` and `images/store-python` build them from `GO_REF` / `PYTHON_REF` (the
-released tags `v0.7.0` and `v0.8.0`), or from `GO_SRC` / `PYTHON_SRC`, which override the tags. The
+released tags `v0.12.1` and `v0.12.3`), or from `GO_SRC` / `PYTHON_SRC`, which override the tags. The
 released tags carry the level-4 probe and its saga commands. The Python probe
 reports its status every 4 s (the Go one keeps the 5 s default), so the two report phases drift and
 the driver can wait for either language to be the freshest instance the hub picks for a reset or a

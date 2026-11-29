@@ -152,7 +152,7 @@ jobs:
       # The inputs reach the script only as variables.
       - name: every language sends to every other
         env:
-          SNODRA_SERVER_VERSION: ${{ vars.SNODRA_SERVER_VERSION || '0.6.0' }}
+          SNODRA_SERVER_VERSION: ${{ vars.SNODRA_SERVER_VERSION || '0.8.0' }}
           GO_REF: ${{ inputs.go_ref }}
           LANGUAGES: ${{ inputs.languages }}
         run: interop/run.sh

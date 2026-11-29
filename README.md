@@ -51,16 +51,19 @@ Levels 2 to 4 are proved by the libraries' own event-store and message-store con
 
 ## Cross-language interoperability
 
-`interop/` proves the libraries **against each other** on one real hub: one conformance service per
-language for the routing matrix, and a `stores` profile with one probe per language for the shared
+`interop/` proves the libraries **against each other** on one real hub with its schema catalogue on: one
+conformance service per language for the routing matrix (every language declares the shared schemas of
+`contract/overrides/`, so each type is one live contract served by all four, and the driver shows the hub
+refusing a second schema at the same version), and a `stores` profile with one probe per language for the shared
 Kafka topic, RabbitMQ super stream, PostgreSQL, MySQL and MongoDB. The stores profile also drives the
 hub's dashboard HTTP API against the two services: pause and resume, a leased reset with its replay
 ranges and positions, dead-letter retry (including a letter one language parks and the other retries),
 `retry-all` and discard, and the event-store dead-letter mode. Its saga scenarios continue one saga
 across the languages on shared PostgreSQL and MongoDB, prove the dispatch lease exclusive across
 them, fire a deadline scheduled by one in the other, and deliver a command-failure notice in the
-other language locally. The stores profile runs the released tags, which carry the level-4 probe and
-its saga commands; `GO_SRC` and `PYTHON_SRC` run a local checkout instead. See
+other language locally. The routing matrix builds `main` of the Go, Kotlin and Python libraries until their
+next release; the stores profile runs the released tags, which carry the level-4 probe and its saga
+commands; `GO_SRC`, `KOTLIN_SRC` and `PYTHON_SRC` run a local checkout instead. See
 [interop/README.md](interop/README.md) for the command, the scenarios and the exact assertions.
 
 ## Run it

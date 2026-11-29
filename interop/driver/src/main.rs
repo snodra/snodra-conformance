@@ -14,7 +14,7 @@ use std::time::Duration;
 use clap::{Args as ClapArgs, Parser, Subcommand};
 use serde_json::{Value, json};
 use snodra_conformance::peer::{Peer, Registration, topology};
-use snodra_conformance::proto::RequestKind;
+use snodra_conformance::proto::{MessageContract, RequestKind};
 use snodra_conformance::wire;
 
 use matrix::{pairs, trace_id, traceparent};
@@ -232,6 +232,202 @@ async fn send(
     )
     .await?;
     ok_outcome(outcome, what)
+}
+
+/// The `conformance.*` types every official service serves (none at a version other than 1).
+const SERVED_BY_ALL: &[&str] = &[
+    "conformance.Echo",
+    "conformance.EchoQuery",
+    "conformance.Emit",
+    "conformance.Outcome",
+    "conformance.Relay",
+    "conformance.Send",
+    "conformance.SharedQuery",
+    "conformance.Stream",
+    "conformance.View",
+    "conformance.Watch",
+];
+
+fn is_schema(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v.is_object())
+}
+
+/// The hub's schema catalogue (`Catalog.List`): every service declared the checked-in schemas
+/// of `contract/`, so each type has one live contract served by every language's instance; a
+/// raw peer of another service declares the same contract of a shared type and is accepted, a
+/// raw peer declaring another schema at the same version is refused with FAILED_PRECONDITION.
+async fn catalogue_scenario(hub: &str, langs: &[String], pass: &mut impl FnMut(&str)) -> Res<()> {
+    let entries = match snodra_conformance::peer::catalogue(hub).await {
+        Ok(entries) if !entries.is_empty() => entries,
+        Ok(_) => {
+            return Err("catalogue: Catalog.List is empty: the hub's schema catalogue is off (SNODRA_SERVER_CATALOG=off), and the interop run needs it on".into());
+        }
+        Err(status) => return Err(format!("catalogue: Catalog.List: {status}")),
+    };
+    let mut want: Vec<String> = langs.to_vec();
+    want.sort();
+    for t in SERVED_BY_ALL {
+        let of_type: Vec<_> = entries.iter().filter(|e| e.r#type == *t).collect();
+        let [e] = of_type.as_slice() else {
+            return Err(format!(
+                "catalogue: {t} has {} live contracts {:?} (expected one: every language declares the same one)",
+                of_type.len(),
+                of_type
+                    .iter()
+                    .map(|e| (e.payload_version, e.response_version, &e.instances))
+                    .collect::<Vec<_>>()
+            ));
+        };
+        let mut instances = e.instances.clone();
+        instances.sort();
+        expect(
+            e.services == [SERVICE] && instances == want,
+            &format!(
+                "catalogue: {t} (payload {}, response {}) is one contract of service {SERVICE} served by every language {want:?}",
+                e.payload_version, e.response_version
+            ),
+            &json!({ "services": e.services, "instances": e.instances }),
+        )?;
+        expect(
+            (e.payload_version, e.response_version) == (1, 1)
+                && is_schema(&e.payload_schema)
+                && is_schema(&e.response_schema),
+            &format!("catalogue: {t} at version 1 with a payload and a response schema"),
+            &json!({ "payloadVersion": e.payload_version, "responseVersion": e.response_version }),
+        )?;
+    }
+    pass(&format!(
+        "catalogue: {} types, each one live contract served by every language",
+        SERVED_BY_ALL.len()
+    ));
+    let versioned = entries
+        .iter()
+        .find(|e| e.r#type == "conformance.Versioned")
+        .ok_or("catalogue: no language serves conformance.Versioned")?;
+    let mut instances = versioned.instances.clone();
+    instances.sort();
+    expect(
+        (versioned.payload_version, versioned.response_version) == (2, 3) && instances == want,
+        "catalogue: conformance.Versioned is one contract at (payload 2, response 3) served by every language",
+        &json!({
+            "payloadVersion": versioned.payload_version,
+            "responseVersion": versioned.response_version,
+            "instances": versioned.instances,
+        }),
+    )?;
+    pass("catalogue: conformance.Versioned is live at (payload 2, response 3) in every language");
+
+    // The same contract from a second service, a different schema at the same version refused.
+    let shared = entries
+        .iter()
+        .find(|e| e.r#type == "conformance.SharedQuery")
+        .ok_or("catalogue: conformance.SharedQuery is not in the catalogue")?;
+    let contract = |payload_schema: Vec<u8>| MessageContract {
+        r#type: shared.r#type.clone(),
+        kind: shared.kind,
+        shared: true,
+        subscription: false,
+        payload_version: shared.payload_version,
+        response_version: shared.response_version,
+        payload_schema,
+        response_schema: shared.response_schema.clone(),
+        schema_override: true,
+    };
+    let registration = |service: &str, payload_schema: Vec<u8>| Registration {
+        service: service.into(),
+        shared: vec![shared.r#type.clone()],
+        contracts: vec![contract(payload_schema)],
+        ..Registration::default()
+    };
+    let second = Peer::connect(
+        hub,
+        registration("conformance-interop-raw", shared.payload_schema.clone()),
+        |peer, request| {
+            peer.answer(
+                &request.id,
+                &json!({ "service": "conformance-interop-raw" }),
+            )
+        },
+    )
+    .await
+    .map_err(|e| {
+        format!(
+            "catalogue: a second service declaring the live contract of {}: {e}",
+            shared.r#type
+        )
+    })?;
+    let entries = snodra_conformance::peer::catalogue(hub)
+        .await
+        .map_err(|e| format!("catalogue: Catalog.List: {e}"))?;
+    let live: Vec<_> = entries
+        .iter()
+        .filter(|e| e.r#type == shared.r#type)
+        .collect();
+    let [one] = live.as_slice() else {
+        return Err(format!(
+            "catalogue: {} has {} live contracts after a second service declared it",
+            shared.r#type,
+            live.len()
+        ));
+    };
+    expect(
+        one.services.iter().any(|s| s == "conformance-interop-raw")
+            && one.services.iter().any(|s| s == SERVICE)
+            && one.instances.len() == langs.len() + 1,
+        &format!(
+            "catalogue: {} is one live contract of two services' instances",
+            shared.r#type
+        ),
+        &json!({ "services": one.services, "instances": one.instances }),
+    )?;
+    pass(&format!(
+        "catalogue: {} is one live contract of the services {:?}, {} instances",
+        shared.r#type,
+        one.services,
+        one.instances.len()
+    ));
+    let mut other: Value = serde_json::from_slice(&shared.payload_schema).map_err(|e| {
+        format!(
+            "catalogue: the live payload schema of {}: {e}",
+            shared.r#type
+        )
+    })?;
+    other["description"] = json!("another schema at the same version, from the interop driver");
+    let refused = Peer::connect(
+        hub,
+        registration(
+            "conformance-interop-other",
+            serde_json::to_vec(&other).expect("a JSON value"),
+        ),
+        |peer, request| peer.answer(&request.id, &json!({})),
+    )
+    .await;
+    match refused {
+        // The runner's peer reports the status as text: tonic prints the code's description
+        // ("The system is not in a state required for the operation's execution") for
+        // FAILED_PRECONDITION, and the hub's own message names the cause.
+        Err(e)
+            if e.contains("The system is not in a state required")
+                && e.contains("already has a live definition with a different schema") => {}
+        Err(e) => {
+            return Err(format!(
+                "catalogue: a different schema at the live version of {} was refused, but not with FAILED_PRECONDITION: {e}",
+                shared.r#type
+            ));
+        }
+        Ok(_) => {
+            return Err(format!(
+                "catalogue: a different schema at the live version of {} was accepted",
+                shared.r#type
+            ));
+        }
+    }
+    drop(second);
+    pass(&format!(
+        "catalogue: another schema at the same version of {} is refused with FAILED_PRECONDITION",
+        shared.r#type
+    ));
+    Ok(())
 }
 
 #[tokio::main]
@@ -561,6 +757,9 @@ async fn run(args: &ExchangeArgs) -> Res<()> {
         )?;
         pass(&what);
     }
+
+    // 8. One live contract per type, whatever the language: the catalogue of the hub.
+    catalogue_scenario(hub, langs, &mut pass).await?;
 
     let reason = |l: &[String]| {
         format!(

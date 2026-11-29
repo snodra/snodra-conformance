@@ -5,7 +5,7 @@
 #   SNODRA_HUB_PORT=17000 interop/run.sh --profile stores
 #
 # Environment: LANGUAGES (default go,rust,kotlin,python; the stores profile runs go,python),
-# SNODRA_SERVER_VERSION (hub image, default 0.6.0), SNODRA_HUB_PORT (the hub's gRPC host port,
+# SNODRA_SERVER_VERSION (hub image, default 0.8.0), SNODRA_HUB_PORT (the hub's gRPC host port,
 # default 7000; use 17000 on macOS, where the AirPlay Receiver holds 7000),
 # SNODRA_HUB_HTTP_PORT (the dashboard HTTP host port, default one above SNODRA_HUB_PORT),
 # INTEROP_PROJECT (the compose project name; default snodra-interop-<pid>, so two runs on one host
@@ -13,9 +13,10 @@
 # non-zero when a required exchange or scenario could not be exercised), LOCAL_SENDERS (languages
 # whose service answers a unary send to a type it handles itself without the hub, comma-separated;
 # default none: every official service here sends through the hub), GO_REF / GO_SRC, KOTLIN_REF /
-# KOTLIN_SRC and PYTHON_REF / PYTHON_SRC (see compose.yaml; GO_REF defaults to v0.7.0 and
-# PYTHON_REF to v0.8.0, the released tags that carry the conformance and level-4 store-interop
-# probes). The stores profile's --strict changes nothing because every scenario is required. It
+# KOTLIN_SRC and PYTHON_REF / PYTHON_SRC (see compose.yaml; the exchange profile builds
+# main of each library until the next release, which carries the conformance service's shared schemas; a ref
+# is a tag or a full commit SHA. The stores profile builds the released tags v0.12.1 (Go) and v0.12.3 (Python), which carry the
+# level-4 store-interop probes). The stores profile's --strict changes nothing because every scenario is required. It
 # also reads INTEROP_RUN (the unique token of the run; default generated) and INTEROP_HUB_WRITE_TOKEN
 # (the dashboard write credential the control scenarios use; default snodra-interop-write-token).
 # Exit 0 only when every exchange it ran passed. The summary line names the required exchanges that
