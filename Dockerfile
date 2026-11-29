@@ -9,6 +9,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compil
 WORKDIR /app
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY proto ./proto
+# The schemas of the runner's own types are embedded in the binary (src/contracts.rs).
+COPY contract ./contract
 COPY src ./src
 COPY reference-service/Cargo.toml ./reference-service/
 COPY reference-service/src ./reference-service/src
