@@ -136,22 +136,32 @@ pub async fn contracts(run: Run) -> CheckResult {
                 if c.subscription { "is not" } else { "is" }
             ));
         }
-        if let Some((payload, response, _, _)) = catalogue_files(name) {
+        if let Some(files) = catalogue_files(name) {
             shared_checked += 1;
             if !c.schema_override {
                 wrong.push(format!(
                     "{name}: schema_override is false, but the conformance types declare the shared schemas of contract/overrides/ as overrides"
                 ));
             }
-            for (what, declared, file) in [
-                ("payload", &c.payload_schema, payload),
-                ("response", &c.response_schema, response),
+            for (what, declared, file, text) in [
+                (
+                    "payload",
+                    &c.payload_schema,
+                    &files.payload_file,
+                    files.payload,
+                ),
+                (
+                    "response",
+                    &c.response_schema,
+                    &files.response_file,
+                    files.response,
+                ),
             ] {
-                let same = catalogue::canonical_json(declared).ok()
-                    == catalogue::canonical_json(file.as_bytes()).ok();
-                if !same {
+                // Results, not `.ok()`: two documents that do not parse are not equal.
+                let want = catalogue::canonical_json(text.as_bytes());
+                if want.is_err() || catalogue::canonical_json(declared) != want {
                     wrong.push(format!(
-                        "{name}: the {what} schema differs from the shared schema of contract/overrides/ (every conformance service declares these exact documents; declared: {})",
+                        "{name}: the {what} schema differs from the shared schema contract/overrides/{file} (every conformance service declares these exact documents; declared: {})",
                         shorten(&String::from_utf8_lossy(declared))
                     ));
                 }

@@ -57,4 +57,14 @@ if bash scripts/gen-overrides.sh --check >/dev/null 2>&1; then fail "a changed c
 bash scripts/gen-overrides.sh >/dev/null 2>&1
 bash scripts/gen-overrides.sh --check >/dev/null 2>&1 && echo "ok   regenerated, it passes" || fail "regenerated, it passes"
 
+# A $ref cycle, a $ref with sibling keys and a $ref to nothing fail the generation.
+cp contract/conformance.Send.json contract/send.keep
+jq '."$defs".error = {"$ref": "#/$defs/outcome"}' contract/send.keep >contract/conformance.Send.json
+if bash scripts/gen-overrides.sh "$work/cycle" 2>"$work/err" >/dev/null; then fail "a ref cycle passes"; else grep -q "cycle" "$work/err" && echo "ok   a ref cycle fails" || fail "a ref cycle fails with another error: $(head -c 200 "$work/err")"; fi
+jq '."$defs".outcome.properties.error = {"$ref": "#/$defs/error", "description": "x"}' contract/send.keep >contract/conformance.Send.json
+if bash scripts/gen-overrides.sh "$work/sib" 2>"$work/err" >/dev/null; then fail "a ref with siblings passes"; else grep -q "sibling" "$work/err" && echo "ok   a ref with sibling keys fails" || fail "siblings fail with another error: $(head -c 200 "$work/err")"; fi
+jq '."$defs".outcome.properties.error = {"$ref": "#/$defs/nope"}' contract/send.keep >contract/conformance.Send.json
+if bash scripts/gen-overrides.sh "$work/gone" 2>"$work/err" >/dev/null; then fail "a dangling ref passes"; else grep -q "does not exist" "$work/err" && echo "ok   a ref to nothing fails" || fail "dangling ref fails with another error: $(head -c 200 "$work/err")"; fi
+mv contract/send.keep contract/conformance.Send.json
+
 exit "$failed"

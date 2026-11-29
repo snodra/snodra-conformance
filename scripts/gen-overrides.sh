@@ -18,10 +18,10 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 src="${CONTRACT_DIR:-$root/contract}"
-mode=write
+mode="write"
 out="$src/overrides"
 case "${1:-}" in
-  --check) mode=check ;;
+  --check) mode="check" ;;
   "") ;;
   *) out="$1" ;;
 esac
@@ -38,14 +38,21 @@ files=("$src"/*.json)
 program='
 def dialect: "https://json-schema.org/draft/2020-12/schema";
 
-def inline($files; $self):
+# A `$ref` is `<file>.json#/$defs/<name>` or `#/$defs/<name>`; the name is taken literally (no `~0` or `~1`
+# escapes: a def name here holds neither `~` nor `/`). A ref revisited on its own path is a cycle, and a `$ref`
+# with sibling keys has no defined merge: both fail the generation.
+def inline($files; $self; $seen):
   if type == "object" then
     if (.["$ref"]? | type) == "string" then
-      (.["$ref"] | capture("^(?<f>[^#]*)#/\\$defs/(?<n>.+)$")) as $r
+      if (keys | length) != 1 then error("a $ref with sibling keys: \(keys)") else . end
+      | (.["$ref"] | capture("^(?<f>[^#]*)#/\\$defs/(?<n>[^/~]+)$")) as $r
       | ($r.f | if . == "" then $self else sub("\\.json$"; "") end) as $t
-      | $files[$t]["$defs"][$r.n] | inline($files; $t)
-    else map_values(inline($files; $self)) end
-  elif type == "array" then map(inline($files; $self))
+      | "\($t)#\($r.n)" as $key
+      | if ($seen | index($key)) != null then error("a $ref cycle through \($key)") else . end
+      | if $files[$t]["$defs"][$r.n] == null then error("a $ref to \($key), which does not exist") else . end
+      | $files[$t]["$defs"][$r.n] | inline($files; $t; $seen + [$key])
+    else map_values(inline($files; $self; $seen)) end
+  elif type == "array" then map(inline($files; $self; $seen))
   else . end;
 
 def body: if (. // {}) | keys == ["description"] then {} else (. // {}) end;
@@ -57,7 +64,7 @@ def doc($title): {"$schema": dialect, title: $title};
 | ($d["x-snodra"]) as $x
 | select($x.servedBy != "nobody")
 | ($d["$id"] | sub("\\.json$"; "")) as $type
-| ($d["$defs"] | inline($files; $type)) as $defs
+| ($d["$defs"] | inline($files; $type; [])) as $defs
 | ($x.payloadVersion // 1) as $pv
 | ($x.responseVersion // 1) as $rv
 | ( {name: "\($type).v\($pv).schema.json", doc: (doc($type) + ($defs.payload | body))},

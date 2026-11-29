@@ -129,9 +129,18 @@ fn shared_file(name: &str) -> &'static str {
         })
 }
 
-/// The shared schemas of a conformance type, as the files hold them: the payload document, the
-/// response document, and the payload and response versions. `None` for a type with no file.
-pub fn shared_schemas(type_name: &str) -> Option<(&'static str, &'static str, u32, u32)> {
+/// The shared schemas of a conformance type, as the files of `contract/overrides/` hold them.
+pub struct Shared {
+    pub payload_file: String,
+    pub payload: &'static str,
+    pub response_file: String,
+    pub response: &'static str,
+    pub payload_version: u32,
+    pub response_version: u32,
+}
+
+/// The shared schemas of a conformance type. `None` for a type with no file.
+pub fn shared_schemas(type_name: &str) -> Option<Shared> {
     let spec = file(type_name)?;
     let x = &spec["x-snodra"];
     if x["servedBy"] == "nobody" {
@@ -139,12 +148,19 @@ pub fn shared_schemas(type_name: &str) -> Option<(&'static str, &'static str, u3
     }
     let version = |key: &str| x[key].as_u64().unwrap_or(1) as u32;
     let (pv, rv) = (version("payloadVersion"), version("responseVersion"));
-    let payload = shared_file(&format!("{type_name}.v{pv}.schema.json"));
-    let response = match x["responseType"].as_str() {
-        Some(reply) => shared_file(&format!("{reply}.v{rv}.schema.json")),
-        None => shared_file(&format!("{type_name}.Response.v1.schema.json")),
+    let payload_file = format!("{type_name}.v{pv}.schema.json");
+    let response_file = match x["responseType"].as_str() {
+        Some(reply) => format!("{reply}.v{rv}.schema.json"),
+        None => format!("{type_name}.Response.v1.schema.json"),
     };
-    Some((payload, response, pv, rv))
+    Some(Shared {
+        payload: shared_file(&payload_file),
+        response: shared_file(&response_file),
+        payload_file,
+        response_file,
+        payload_version: pv,
+        response_version: rv,
+    })
 }
 
 /// The contract of `type_name` for a type of this kind, with the shared schemas of its files when
@@ -156,8 +172,7 @@ pub fn contract(
     shared: bool,
     subscription: bool,
 ) -> MessageContract {
-    let Some((payload, response, payload_version, response_version)) = shared_schemas(type_name)
-    else {
+    let Some(files) = shared_schemas(type_name) else {
         return any_json(type_name, kind, shared, subscription, 1, 1);
     };
     MessageContract {
@@ -165,10 +180,10 @@ pub fn contract(
         kind: kind as i32,
         shared,
         subscription,
-        payload_version,
-        response_version,
-        payload_schema: payload.as_bytes().to_vec(),
-        response_schema: response.as_bytes().to_vec(),
+        payload_version: files.payload_version,
+        response_version: files.response_version,
+        payload_schema: files.payload.as_bytes().to_vec(),
+        response_schema: files.response.as_bytes().to_vec(),
         schema_override: true,
     }
 }
