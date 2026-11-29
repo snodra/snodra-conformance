@@ -40,10 +40,10 @@ exchange into a failure with a non-zero exit. Two runs on one host need differen
 The hub runs with its schema catalogue on, so every service declares the shared schemas of
 [`contract/overrides/`](../contract/overrides/) (see [the conformance contract](../docs/contract.md#shared-schemas)): that is
 what lets four languages serve one type under one service name. The Go, Kotlin and Python images build `main` of their
-library until the next release of each (the commits that declare the shared schemas, `ci: the conformance service declares
-the shared schemas`, touch the examples only and cut no release); `GO_REF`, `KOTLIN_REF` and `PYTHON_REF` pin a tag or a
-commit (a full SHA: a git build context takes no short one). The stores profile still builds the released tags `v0.12.1`
-(Go) and `v0.12.3` (Python), which carry the level-4 probe. The Rust reference service builds on the `snodra-messaging`
+library until the next release of each (the examples that declare the shared schemas are on `main` and no release carries
+them yet); `GO_REF`, `KOTLIN_REF` and `PYTHON_REF` pin a tag or a
+commit (a full SHA: a git build context takes no short one). The stores profile builds `main` of Go and Python too, for the same reason: the two probes declare the shared schemas of
+[`stores/schemas/`](stores/schemas/README.md). The Rust reference service builds on the `snodra-messaging`
 release this repository pins.
 
 `GO_SRC`, `KOTLIN_SRC` and `PYTHON_SRC` name a local checkout instead of a ref
@@ -92,8 +92,9 @@ release this repository pins.
 `interop/run.sh --profile stores` proves the shared **brokers and stores** instead of the hub's routing,
 and then drives the hub's **processor control plane** against the two services. It currently supports
 `LANGUAGES=go,python` only: the Kotlin and Rust store-interop services do not exist yet (see "Known
-limits"). The saga scenarios run from the released tags: Go `v0.12.1` and Python `v0.12.3` carry the
-level-4 probe and its saga commands.
+limits"). The hub runs with its schema catalogue on, so the two probes declare the shared schemas of
+[`stores/schemas/`](stores/schemas/README.md) (see there for why); they build `main` of each library until the next release
+of each, which carries both the level-4 probe with its saga commands and those schemas.
 
 ```sh
 unset DOCKER_HOST                          # Docker Desktop; on Rancher Desktop set unix://$HOME/.rd/docker.sock
@@ -101,7 +102,7 @@ SNODRA_HUB_PORT=17000 INTEROP_STRICT=1 LANGUAGES=go,python \
   interop/run.sh --profile stores
 ```
 
-`GO_SRC` and `PYTHON_SRC` run a local checkout instead of the released tags, for example
+`GO_SRC` and `PYTHON_SRC` run a local checkout instead of `main`, for example
 `GO_SRC=~/src/snodra-messaging-go PYTHON_SRC=~/src/snodra-messaging-python interop/run.sh --profile stores`.
 
 The profile starts one Kafka KRaft broker, RabbitMQ with the stream plugin, PostgreSQL, MySQL and a
@@ -215,9 +216,9 @@ relay, event consumer, event store and message store add-ons. Both register the 
 commands publish the events, read the shared saga state/dispatch/lease and the local notice ledger.
 A raw probe subscription to each family source records a published `snodra.SagaCommandFailed` (the
 notice is local, so it stays empty) and, on RabbitMQ, a second subscription reads the dead-letter
-source. `images/store-go` and `images/store-python` build them from `GO_REF` / `PYTHON_REF` (the
-released tags `v0.12.1` and `v0.12.3`), or from `GO_SRC` / `PYTHON_SRC`, which override the tags. The
-released tags carry the level-4 probe and its saga commands. The Python probe
+source. `images/store-go` and `images/store-python` build them from `GO_REF` / `PYTHON_REF` (`main`
+until the next release of each library; a tag or a full commit SHA also works), or from `GO_SRC` / `PYTHON_SRC`, which
+override the refs. The Python probe
 reports its status every 4 s (the Go one keeps the 5 s default), so the two report phases drift and
 the driver can wait for either language to be the freshest instance the hub picks for a reset or a
 dead-letter call. `run.sh` stops every container and anonymous volume it started; the topics,

@@ -29,10 +29,11 @@ x-store-environment: &store-environment
 
 x-store-python-build: &store-python-build
   context: images/store-python
-  # snodra-messaging-python's tag v0.12.3 carries examples/store-interop (the library publishes no
-  # probe artifact). PYTHON_REF overrides the ref; PYTHON_SRC names a local checkout instead.
+  # snodra-messaging-python's main carries examples/store-interop declaring the shared schemas of
+  # interop/stores/schemas (no release has them yet: until the next release, PYTHON_REF is main; the
+  # library publishes no probe artifact). PYTHON_REF overrides the ref; PYTHON_SRC names a local checkout.
   additional_contexts:
-    pysrc: ${PYTHON_SRC:-https://github.com/snodra/snodra-messaging-python.git#${PYTHON_REF:-v0.12.3}}
+    pysrc: ${PYTHON_SRC:-https://github.com/snodra/snodra-messaging-python.git#${PYTHON_REF:-main}}
 
 services:
   hub:
@@ -120,10 +121,11 @@ services:
     stop_grace_period: 60s
     build:
       context: images/store-go
-      # The example lives in the library's repository; GO_REF defaults to v0.12.1, the released tag
-      # that carries examples/store-interop. GO_SRC names a local checkout instead.
+      # The example lives in the library's repository; GO_REF defaults to main, which carries
+      # examples/store-interop declaring the shared schemas of interop/stores/schemas (no release has them
+      # yet: until the next release). GO_SRC names a local checkout instead.
       additional_contexts:
-        gosrc: ${GO_SRC:-https://github.com/snodra/snodra-messaging-go.git#${GO_REF:-v0.12.1}}
+        gosrc: ${GO_SRC:-https://github.com/snodra/snodra-messaging-go.git#${GO_REF:-main}}
     depends_on:
       hub:
         condition: service_started

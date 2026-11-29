@@ -9,6 +9,14 @@ on:
         description: "interop: the snodra-messaging-go ref to build (empty: the pin in interop/compose.yaml)"
         required: false
         default: ""
+      kotlin_ref:
+        description: "interop: the snodra-messaging (Kotlin) ref to build (empty: the pin in interop/compose.yaml)"
+        required: false
+        default: ""
+      python_ref:
+        description: "interop: the snodra-messaging-python ref to build (empty: the pin in interop/compose.yaml)"
+        required: false
+        default: ""
       languages:
         description: "interop: the languages to run (empty: go,rust,kotlin,python)"
         required: false
@@ -154,6 +162,8 @@ jobs:
         env:
           SNODRA_SERVER_VERSION: ${{ vars.SNODRA_SERVER_VERSION || '0.8.0' }}
           GO_REF: ${{ inputs.go_ref }}
+          KOTLIN_REF: ${{ inputs.kotlin_ref }}
+          PYTHON_REF: ${{ inputs.python_ref }}
           LANGUAGES: ${{ inputs.languages }}
         run: interop/run.sh
 

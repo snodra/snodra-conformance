@@ -53,6 +53,32 @@ compose() { docker compose -p "$project" "$@"; }
 strict=()
 if [[ "${INTEROP_STRICT:-}" == "1" ]]; then strict=(--strict); fi
 
+# The commit a library ref resolves to, for the summary: the checkout's HEAD for a *_SRC, the remote's
+# commit for a tag, a branch or a full SHA (a short SHA cannot be a git build context).
+resolve() {
+  local name="$1" repo="$2" ref="$3" src="$4" sha
+  if [[ -n "$src" ]]; then
+    sha="$(git -C "$src" rev-parse HEAD 2>/dev/null || echo unknown)"
+    echo "$name: $src @ $sha (local checkout)"
+  elif [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "$name: $ref"
+  else
+    sha="$(git ls-remote "https://github.com/snodra/$repo.git" "$ref" "$ref^{}" 2>/dev/null | tail -1 | cut -f1)"
+    echo "$name: $ref @ ${sha:-unknown}"
+  fi
+}
+print_refs() {
+  echo "interop: library commits built:"
+  for entry in "$@"; do
+    case "$entry" in
+      go) resolve go snodra-messaging-go "${GO_REF:-main}" "${GO_SRC:-}" ;;
+      kotlin) resolve kotlin snodra-messaging "${KOTLIN_REF:-main}" "${KOTLIN_SRC:-}" ;;
+      python) resolve python snodra-messaging-python "${PYTHON_REF:-main}" "${PYTHON_SRC:-}" ;;
+      rust) echo "rust: the reference service of this checkout ($(git rev-parse --short HEAD 2>/dev/null || echo unknown))" ;;
+    esac | sed 's/^/  /'
+  done
+}
+
 # shellcheck disable=SC2329 # invoked by the EXIT trap below
 cleanup() {
   compose down --volumes --remove-orphans >/dev/null 2>&1 || true
@@ -69,6 +95,8 @@ case "$profile" in
     compose up -d --build --wait hub $services
     status=0
     cargo run -q -p snodra-interop -- --hub "127.0.0.1:$port" --languages "$languages" ${local_senders[@]+"${local_senders[@]}"} ${strict[@]+"${strict[@]}"} || status=$?
+    # shellcheck disable=SC2086 # the language names are a word list
+    print_refs $services
     if ((status != 0)); then
       # shellcheck disable=SC2086 # the service names are a word list
       compose logs --no-color --tail 60 $services >&2 || true
@@ -86,6 +114,7 @@ case "$profile" in
     compose --profile stores up -d --build --wait hub store-go store-python
     status=0
     cargo run -q -p snodra-interop -- stores --hub "127.0.0.1:$port" --hub-api "127.0.0.1:$http_port" --languages "$languages" --run "$run" ${strict[@]+"${strict[@]}"} || status=$?
+    print_refs go python
     if ((status != 0)); then
       compose logs --no-color --tail 100 store-go store-python kafka kafka-init rabbitmq rabbitmq-init postgres mysql mongo mongo-init >&2 || true
     fi

@@ -61,9 +61,9 @@ ranges and positions, dead-letter retry (including a letter one language parks a
 `retry-all` and discard, and the event-store dead-letter mode. Its saga scenarios continue one saga
 across the languages on shared PostgreSQL and MongoDB, prove the dispatch lease exclusive across
 them, fire a deadline scheduled by one in the other, and deliver a command-failure notice in the
-other language locally. The routing matrix builds `main` of the Go, Kotlin and Python libraries until their
-next release; the stores profile runs the released tags, which carry the level-4 probe and its saga
-commands; `GO_SRC`, `KOTLIN_SRC` and `PYTHON_SRC` run a local checkout instead. See
+other language locally. Both profiles build `main` of the Go, Kotlin and Python libraries until their next release, because
+the services and probes declare the shared schemas the hub with its catalogue on needs; `GO_SRC`, `KOTLIN_SRC` and
+`PYTHON_SRC` run a local checkout instead. See
 [interop/README.md](interop/README.md) for the command, the scenarios and the exact assertions.
 
 ## Run it
