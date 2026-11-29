@@ -10,7 +10,8 @@
     "servedBy": "service",
     "registeredIn": "command_types",
     "payloadVersion": 2,
-    "responseVersion": 3
+    "responseVersion": 3,
+    "responseType": "conformance.VersionedAnswer"
   },
   "$defs": {
     "payload": {

@@ -24,6 +24,27 @@ use tokio::sync::Notify;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+/// The shared schema file of the runner's `contract/overrides/` for a name (`<type>.v1.schema.json`,
+/// `<type>.Response.v1.schema.json`): every conformance service declares these exact documents.
+macro_rules! shared {
+    ($name:expr) => {
+        include_str!(concat!("../../contract/overrides/", $name))
+    };
+}
+
+/// Declares a message of the conformance contract at version 1 with its shared schemas: the
+/// payload document, and the response document of its request (the reply has no message-type name).
+macro_rules! shared_message {
+    ($name:ident, $wire:literal) => {
+        json_message!(
+            $name,
+            $wire,
+            schema = shared!(concat!($wire, ".v1.schema.json")),
+            response_schema = shared!(concat!($wire, ".Response.v1.schema.json"))
+        );
+    };
+}
+
 /// Declares a message whose payload is any JSON document (its schema is `{"$schema", "title"}`),
 /// optionally at a version.
 macro_rules! json_message {
@@ -36,41 +57,61 @@ macro_rules! json_message {
 }
 
 // The types the service handles (docs/contract.md, "The service's types").
-json_message!(Echo, "conformance.Echo");
-json_message!(EchoQuery, "conformance.EchoQuery");
-json_message!(Done, "conformance.Done");
-json_message!(Sleep, "conformance.Sleep");
-json_message!(SleepQuery, "conformance.SleepQuery");
-json_message!(Fail, "conformance.Fail");
-json_message!(Relay, "conformance.Relay");
-json_message!(SharedQuery, "conformance.SharedQuery");
-json_message!(Stream, "conformance.Stream");
-json_message!(Emit, "conformance.Emit");
-json_message!(Send, "conformance.Send");
-json_message!(Outcome, "conformance.Outcome");
-json_message!(View, "conformance.View");
+shared_message!(Echo, "conformance.Echo");
+shared_message!(EchoQuery, "conformance.EchoQuery");
+shared_message!(Done, "conformance.Done");
+shared_message!(Sleep, "conformance.Sleep");
+shared_message!(SleepQuery, "conformance.SleepQuery");
+shared_message!(Fail, "conformance.Fail");
+shared_message!(Relay, "conformance.Relay");
+shared_message!(SharedQuery, "conformance.SharedQuery");
+shared_message!(Stream, "conformance.Stream");
+shared_message!(Emit, "conformance.Emit");
+shared_message!(Send, "conformance.Send");
+shared_message!(Outcome, "conformance.Outcome");
+shared_message!(View, "conformance.View");
 
 #[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 struct Strict {
     count: i64,
 }
-message_type!(Strict, "conformance.Strict");
+message_type!(
+    Strict,
+    "conformance.Strict",
+    schema = shared!("conformance.Strict.v1.schema.json"),
+    response_schema = shared!("conformance.Strict.Response.v1.schema.json")
+);
 
 #[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 struct Guarded {
     count: i64,
 }
-message_type!(Guarded, "conformance.Guarded");
+message_type!(
+    Guarded,
+    "conformance.Guarded",
+    schema = shared!("conformance.Guarded.v1.schema.json"),
+    response_schema = shared!("conformance.Guarded.Response.v1.schema.json")
+);
 
 #[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 struct Watch {
     topic: String,
 }
-message_type!(Watch, "conformance.Watch");
+message_type!(
+    Watch,
+    "conformance.Watch",
+    schema = shared!("conformance.Watch.v1.schema.json"),
+    response_schema = shared!("conformance.Watch.Response.v1.schema.json")
+);
 
 // The one type of the service that is not at version 1 (docs/contract.md, `conformance.Versioned`):
 // its request type is at version 2 and its reply type, a message type of its own, at version 3.
-json_message!(Versioned, "conformance.Versioned", version = 2);
+json_message!(
+    Versioned,
+    "conformance.Versioned",
+    version = 2,
+    schema = shared!("conformance.Versioned.v2.schema.json")
+);
 
 #[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 #[serde(rename_all = "camelCase")]
@@ -78,7 +119,12 @@ struct VersionedAnswer {
     instance_id: String,
     headers: HashMap<String, String>,
 }
-message_type!(VersionedAnswer, "conformance.VersionedAnswer", version = 3);
+message_type!(
+    VersionedAnswer,
+    "conformance.VersionedAnswer",
+    version = 3,
+    schema = shared!("conformance.VersionedAnswer.v3.schema.json")
+);
 
 // The types the runner serves (or nobody, for Missing), sent by `conformance.Send` and `Relay`.
 json_message!(Probe, "conformance.runner.Probe");

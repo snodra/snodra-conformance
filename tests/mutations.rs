@@ -280,6 +280,13 @@ const VIOLATIONS: &[Mutation] = &[
         &["L1-CONTRACT-VERSIONS", "L1-EMPTY-CONTRACTS"],
     ),
     (
+        "own-schemas",
+        "L1-CONTRACTS",
+        "differs from the shared schema",
+        CONTRACTS,
+        &[],
+    ),
+    (
         "unversioned",
         "L1-CONTRACT-VERSIONS",
         "declared at payload version 1, response version 1",

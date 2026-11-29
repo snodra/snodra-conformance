@@ -33,6 +33,17 @@ fn listed(r: &Register) -> BTreeSet<&str> {
         .collect()
 }
 
+use crate::contracts::shared_schemas as catalogue_files;
+
+/// The start of a document, for a message.
+fn shorten(text: &str) -> String {
+    let mut out: String = text.chars().take(160).collect();
+    if out.len() < text.len() {
+        out.push('…');
+    }
+    out
+}
+
 fn kind_name(kind: i32) -> &'static str {
     match ContractKind::try_from(kind) {
         Ok(ContractKind::Command) => "a command",
@@ -88,7 +99,7 @@ pub async fn contracts(run: Run) -> CheckResult {
     );
     let mut wrong: Vec<String> = Vec::new();
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
-    let (mut largest, mut documents) = (0usize, 0usize);
+    let (mut largest, mut documents, mut shared_checked) = (0usize, 0usize, 0usize);
     for c in &reg.contracts {
         *seen.entry(c.r#type.as_str()).or_default() += 1;
         let name = &c.r#type;
@@ -124,6 +135,27 @@ pub async fn contracts(run: Run) -> CheckResult {
                 c.subscription,
                 if c.subscription { "is not" } else { "is" }
             ));
+        }
+        if let Some((payload, response, _, _)) = catalogue_files(name) {
+            shared_checked += 1;
+            if !c.schema_override {
+                wrong.push(format!(
+                    "{name}: schema_override is false, but the conformance types declare the shared schemas of contract/overrides/ as overrides"
+                ));
+            }
+            for (what, declared, file) in [
+                ("payload", &c.payload_schema, payload),
+                ("response", &c.response_schema, response),
+            ] {
+                let same = catalogue::canonical_json(declared).ok()
+                    == catalogue::canonical_json(file.as_bytes()).ok();
+                if !same {
+                    wrong.push(format!(
+                        "{name}: the {what} schema differs from the shared schema of contract/overrides/ (every conformance service declares these exact documents; declared: {})",
+                        shorten(&String::from_utf8_lossy(declared))
+                    ));
+                }
+            }
         }
         for (what, schema) in [
             ("payload", &c.payload_schema),
@@ -172,7 +204,7 @@ pub async fn contracts(run: Run) -> CheckResult {
         )));
     }
     Ok(format!(
-        "one contract for each of the {} listed types, its kind and its shared and subscription flags agreeing with the lists; {documents} schemas, each a JSON object within 64 KiB and 100 levels (the largest {largest} bytes); no event contract",
+        "one contract for each of the {} listed types, its kind and its shared and subscription flags agreeing with the lists; {documents} schemas, each a JSON object within 64 KiB and 100 levels (the largest {largest} bytes); the {shared_checked} conformance types declare the shared schemas of contract/overrides/ as overrides; no event contract",
         types.len()
     ))
 }

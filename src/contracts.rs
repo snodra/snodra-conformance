@@ -1,11 +1,13 @@
 //! The message contracts the runner's own instances declare (`Register.contracts`), so they
 //! register on a hub with its schema catalogue on.
 //!
-//! The documents of the `conformance.*` types are the schemas of `contract/` (embedded in the
-//! binary): a type's payload is `$defs.payload`, its response `$defs.answer` (a streaming query:
-//! `$defs.item`; a subscription: `$defs.initial` and `$defs.update` together). A type the files do
-//! not name (the interoperability harness's own, a test's) is declared as any JSON value, at
-//! version 1.
+//! The documents of the `conformance.*` types are the shared schemas of `contract/overrides/`
+//! (embedded in the binary, generated from `contract/*.json` by `scripts/gen-overrides.sh`): a
+//! type's payload is `<type>.v<payload version>.schema.json`, its response `<type>.Response.v1.schema.json`,
+//! or, for a reply that is a message type of its own (`x-snodra.responseType`), that type's file at
+//! the response version. They are declared as written, byte for byte, with `schema_override` set:
+//! every conformance service declares these exact documents. A type the files do not name (the
+//! interoperability harness's own, a test's) is declared as any JSON value, at version 1.
 
 use serde_json::{Map, Value, json};
 
@@ -18,6 +20,58 @@ macro_rules! files {
         &[$(($t, include_str!(concat!("../contract/", $t, ".json")))),*]
     };
 }
+
+macro_rules! overrides {
+    ($($f:literal),* $(,)?) => {
+        &[$(($f, include_str!(concat!("../contract/overrides/", $f)))),*]
+    };
+}
+
+/// The shared schemas of `contract/overrides/`: file name and text.
+pub const OVERRIDES: &[(&str, &str)] = overrides![
+    "conformance.Done.Response.v1.schema.json",
+    "conformance.Done.v1.schema.json",
+    "conformance.Echo.Response.v1.schema.json",
+    "conformance.Echo.v1.schema.json",
+    "conformance.EchoQuery.Response.v1.schema.json",
+    "conformance.EchoQuery.v1.schema.json",
+    "conformance.Emit.Response.v1.schema.json",
+    "conformance.Emit.v1.schema.json",
+    "conformance.Fail.Response.v1.schema.json",
+    "conformance.Fail.v1.schema.json",
+    "conformance.Guarded.Response.v1.schema.json",
+    "conformance.Guarded.v1.schema.json",
+    "conformance.Outcome.Response.v1.schema.json",
+    "conformance.Outcome.v1.schema.json",
+    "conformance.Relay.Response.v1.schema.json",
+    "conformance.Relay.v1.schema.json",
+    "conformance.Send.Response.v1.schema.json",
+    "conformance.Send.v1.schema.json",
+    "conformance.SharedQuery.Response.v1.schema.json",
+    "conformance.SharedQuery.v1.schema.json",
+    "conformance.Sleep.Response.v1.schema.json",
+    "conformance.Sleep.v1.schema.json",
+    "conformance.SleepQuery.Response.v1.schema.json",
+    "conformance.SleepQuery.v1.schema.json",
+    "conformance.Stream.Response.v1.schema.json",
+    "conformance.Stream.v1.schema.json",
+    "conformance.Strict.Response.v1.schema.json",
+    "conformance.Strict.v1.schema.json",
+    "conformance.Versioned.v2.schema.json",
+    "conformance.VersionedAnswer.v3.schema.json",
+    "conformance.View.Response.v1.schema.json",
+    "conformance.View.v1.schema.json",
+    "conformance.Watch.Response.v1.schema.json",
+    "conformance.Watch.v1.schema.json",
+    "conformance.runner.Probe.Response.v1.schema.json",
+    "conformance.runner.Probe.v1.schema.json",
+    "conformance.runner.ProbeQuery.Response.v1.schema.json",
+    "conformance.runner.ProbeQuery.v1.schema.json",
+    "conformance.runner.ProbeStream.Response.v1.schema.json",
+    "conformance.runner.ProbeStream.v1.schema.json",
+    "conformance.runner.ProbeWatch.Response.v1.schema.json",
+    "conformance.runner.ProbeWatch.v1.schema.json",
+];
 
 /// The schema files of `contract/`: type name and text.
 pub const FILES: &[(&str, &str)] = files![
@@ -65,24 +119,36 @@ fn document(title: &str, body: Option<&Value>) -> Value {
     Value::Object(doc)
 }
 
-/// The payload and the response documents of a type that has a schema file.
-fn documents(type_name: &str, spec: &Value) -> (Value, Value) {
-    let defs = &spec["$defs"];
-    let title = format!("{type_name}.Response");
-    let payload = document(type_name, defs.get("payload"));
-    let response = if defs.get("initial").is_some() {
-        let mut doc = document(&title, None);
-        doc["type"] = json!("object");
-        doc["$defs"] = json!({ "initial": defs["initial"], "update": defs["update"] });
-        doc
-    } else {
-        document(&title, defs.get("answer").or_else(|| defs.get("item")))
-    };
-    (payload, response)
+fn shared_file(name: &str) -> &'static str {
+    OVERRIDES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, text)| *text)
+        .unwrap_or_else(|| {
+            panic!("contract/overrides/{name} is missing: run scripts/gen-overrides.sh")
+        })
 }
 
-/// The contract of `type_name` for a type of this kind, with the documents of its schema file when
-/// there is one (`schema_override` is then true: the documents are checked in), else any JSON
+/// The shared schemas of a conformance type, as the files hold them: the payload document, the
+/// response document, and the payload and response versions. `None` for a type with no file.
+pub fn shared_schemas(type_name: &str) -> Option<(&'static str, &'static str, u32, u32)> {
+    let spec = file(type_name)?;
+    let x = &spec["x-snodra"];
+    if x["servedBy"] == "nobody" {
+        return None;
+    }
+    let version = |key: &str| x[key].as_u64().unwrap_or(1) as u32;
+    let (pv, rv) = (version("payloadVersion"), version("responseVersion"));
+    let payload = shared_file(&format!("{type_name}.v{pv}.schema.json"));
+    let response = match x["responseType"].as_str() {
+        Some(reply) => shared_file(&format!("{reply}.v{rv}.schema.json")),
+        None => shared_file(&format!("{type_name}.Response.v1.schema.json")),
+    };
+    Some((payload, response, pv, rv))
+}
+
+/// The contract of `type_name` for a type of this kind, with the shared schemas of its files when
+/// there are some (`schema_override` is then true: the documents are checked in), else any JSON
 /// value at version 1.
 pub fn contract(
     type_name: &str,
@@ -90,20 +156,19 @@ pub fn contract(
     shared: bool,
     subscription: bool,
 ) -> MessageContract {
-    let Some(spec) = file(type_name) else {
+    let Some((payload, response, payload_version, response_version)) = shared_schemas(type_name)
+    else {
         return any_json(type_name, kind, shared, subscription, 1, 1);
     };
-    let (payload, response) = documents(type_name, &spec);
-    let version = |key: &str| spec["x-snodra"][key].as_u64().unwrap_or(1) as u32;
     MessageContract {
         r#type: type_name.to_string(),
         kind: kind as i32,
         shared,
         subscription,
-        payload_version: version("payloadVersion"),
-        response_version: version("responseVersion"),
-        payload_schema: serde_json::to_vec(&payload).unwrap(),
-        response_schema: serde_json::to_vec(&response).unwrap(),
+        payload_version,
+        response_version,
+        payload_schema: payload.as_bytes().to_vec(),
+        response_schema: response.as_bytes().to_vec(),
         schema_override: true,
     }
 }

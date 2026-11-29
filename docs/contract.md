@@ -124,19 +124,41 @@ own beyond reporting outcomes).
 A hub with its schema catalogue on (snodra-server by default) refuses a `Register` that lists a type without its
 [contract](https://snodra.damoreira.com/docs/library-authors/contracts/), so the conformance service declares one
 for every type it serves, through the library's own API, as an application would: it never builds a
-`MessageContract` frame by hand. Its message types are written the way an application writes them, and the library
-generates the documents:
+`MessageContract` frame by hand. Its message types are written the way an application writes them; the documents are
+the checked-in ones:
 
-- a type whose payload is any JSON value (most of them) has the document `{"$schema", "title"}`, with the title of
-  the type; the library's own rules for a reply without a name apply to the answers;
-- a type whose payload or answer has a fixed shape may be described by the library's generator or by a checked-in
-  schema taken from `contract/` (an override): the runner does not compare the documents with the files, it checks
-  that the contract is well formed ([`L1-CONTRACTS`](#how-each-check-is-proved)) and that a hub accepts it. The
-  files in `contract/` are what the runner's own instance declares for the `conformance.runner.*` types
-  (`$defs.payload` and `$defs.answer`, `item`, or `initial` and `update` together), at version 1;
+- a type whose payload is any JSON value (most of them) has the document `{"$schema", "title"}` in its shared schema,
+  with the title of the type;
+- every type has its **shared schemas** ([below](#shared-schemas)), which the service declares as overrides;
 - `conformance.Versioned` is declared at payload version 2 and response version 3 and is served at them.
 
 The service has no event handler, so it declares no event contract.
+
+### Shared schemas
+
+Services in different languages serve one type on one hub only when they declare the same schema for it: a hub with its
+catalogue on refuses a `Register` whose contract is live with another schema at the same version, and two libraries
+generate different documents for the same type. So **every conformance service declares these exact files as its schema
+overrides**, for every type it serves, with `MessageContract.schema_override` true. They are in
+[`contract/overrides/`](../contract/overrides/), generated from `contract/*.json` by
+[`scripts/gen-overrides.sh`](../scripts/gen-overrides.sh) (CI fails when the files drift from `contract/`), one per
+document:
+
+| File | Document |
+|---|---|
+| `<type>.v<payload version>.schema.json` | the payload of the type, titled with the type: `conformance.Echo.v1.schema.json`, `conformance.Versioned.v2.schema.json` |
+| `<type>.Response.v1.schema.json` | the response of a type whose reply, item, or initial and update types have no message-type name, titled `<type>.Response`: `conformance.Echo.Response.v1.schema.json`. For a subscription (`conformance.Watch`) the document holds `initial` and `update` under `$defs` |
+| `<reply type>.v<response version>.schema.json` | the reply of a type whose reply is a message type of its own, titled with that type: `conformance.VersionedAnswer.v3.schema.json` (`conformance.Versioned` replies with `conformance.VersionedAnswer`, a message type at version 3) |
+
+Each document is the envelope (`$schema`, `title`) merged with the body, with every local reference inlined, so it stands
+alone. The service sends a file as written, byte for byte, through the library's override mechanism (the
+[official libraries' API](https://snodra.damoreira.com/docs/library-authors/contracts/#in-the-official-libraries)); the
+runner compares canonically (keys sorted, no insignificant whitespace), as the hub does. The files of the
+`conformance.runner.*` types are what the runner's own instances declare, so a runner instance and a service never
+collide on a hub. `conformance.runner.Missing` is served by nobody and has none.
+
+A request type that is its own reply message type has its schema in the payload file; the reply of
+`conformance.Versioned` is the one named reply type of the contract.
 
 ## The runner's types
 
@@ -260,7 +282,7 @@ time bound comes from the rule the check proves, with a tolerance for scheduling
 | `L1-HUB-PERMITS` | fake | capacity 5 offers 3 to each; one hub gone: the other gets `Permits{count 2, grant 5}`; the hub back gets 3 |
 | `L1-HUB-FAILOVER` | fake | `NO_HANDLER` from the first hub (rendezvous order for a key, round-robin otherwise): the same id on the other hub, and every hop carries the caller's full timeout (`Request.timeout_ms` 5000 on both, never what is left); both declining: `NO_HANDLER` within 1.5 s |
 | `L1-STATUS` | fake | two hubs: an `InstanceStatus` at least every 5 s (no two more than 6.5 s apart, and none missing for 6.5 s at the end of the observation; extra reports are allowed) on each stream, naming both hub ids and the two handlers running |
-| `L1-CONTRACTS` | fake | the first `Register` carries exactly one `MessageContract` for each type it lists as a command, query or shared query (none for another type, none twice), with `kind`, `shared` and `subscription` agreeing with the lists the type is in, and each of the two schemas a JSON object of at most 64 KiB nested at most 100 levels; no event contract (the service consumes no event). The fake hub judges it as snodra-server does with its catalogue on, so the failure names the hub's own reason |
+| `L1-CONTRACTS` | fake | the first `Register` carries exactly one `MessageContract` for each type it lists as a command, query or shared query (none for another type, none twice), with `kind`, `shared` and `subscription` agreeing with the lists the type is in, and each of the two schemas a JSON object of at most 64 KiB nested at most 100 levels, **equal canonically to the shared schema files of `contract/overrides/` with `schema_override` true** ([Shared schemas](#shared-schemas)); no event contract (the service consumes no event). The fake hub judges it as snodra-server does with its catalogue on, so the failure names the hub's own reason |
 | `L1-CONTRACT-VERSIONS` | fake | `conformance.Versioned` is declared at payload version 2 and response version 3 (a version of 0 or 1 is another contract), and every other type at (1, 1): a library takes the version of a type from the type, and one that always declares 1 fails here |
 | `L1-VERSION-HEADERS` | fake | `conformance.Send` in every mode (unary command and query, scatter-gather, streaming, subscription) and a nested request of `conformance.Relay`: every request the service sends carries both `snodra-schema-version` and `snodra-response-schema-version`, explicit also for version 1, and with 2 and 3 for `conformance.Versioned` (seen at the hub, or in the handler's own `headers` when the library answered in-process); a call that sets either header, in any letter case, is `refused` and sends nothing |
 | `L1-EMPTY-CONTRACTS` | fake | after the first `Register`, SIGTERM: a `Register` that lists no type (the drain) carries no contract and no event contract (snodra-server refuses a contract for a type the `Register` does not list). The runner says when the service wrote no empty `Register` at all, which is allowed |
