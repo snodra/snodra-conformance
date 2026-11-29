@@ -18,6 +18,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 use tonic::{Code, Request as GrpcRequest, Response, Status, Streaming};
 
+use crate::catalogue::{self, Declared, Live};
 use crate::proto::hub_server::{Hub, HubServer};
 use crate::proto::{
     Cancel, ClientMessage, Heartbeat, Register, RegisterAck, Reply, Request, RequestKind,
@@ -68,6 +69,9 @@ struct Inner {
     echo_before_ack: AtomicBool,
     /// Refusals for the next `Register`s, one each, in order (then sessions are accepted).
     refusals: Mutex<VecDeque<(Code, String)>>,
+    /// Whether a type listed without a contract is refused, as a hub with its catalogue on does.
+    /// Off by default, so a library that declares no contracts fails the checks of contracts alone.
+    require_contracts: AtomicBool,
     sessions: Mutex<Vec<Arc<Session>>>,
     /// Every `Connect` call that reached the gRPC service, accepted or not.
     attempts: Mutex<Vec<Instant>>,
@@ -122,6 +126,7 @@ impl FakeHub {
             ack_mode: Mutex::new(AckMode::Auto),
             echo_before_ack: AtomicBool::new(false),
             refusals: Mutex::new(VecDeque::new()),
+            require_contracts: AtomicBool::new(false),
             sessions: Mutex::new(Vec::new()),
             attempts: Mutex::new(Vec::new()),
             changed: Arc::new(Notify::new()),
@@ -250,6 +255,15 @@ impl FakeHub {
         *self.inner.refusals.lock().unwrap() = refusals.into();
     }
 
+    /// Refuses a `Register` that lists a type without a contract (`INVALID_ARGUMENT`), as
+    /// snodra-server does with its catalogue on. Every other check of the contracts always runs:
+    /// the fake hub validates and stores what a `Register` declares, and answers
+    /// `FAILED_PRECONDITION` for a contract that is live with another schema (a script can answer
+    /// it too, with [`FakeHub::refuse_next`]).
+    pub fn require_contracts(&self, on: bool) {
+        self.inner.require_contracts.store(on, Ordering::SeqCst);
+    }
+
     /// Called for every valid `Request` of a runner type (`conformance.runner.*` but Missing) the
     /// library sends to this hub, on the session's reader: it answers through the session,
     /// spawning when it waits. Other types are answered `NO_HANDLER` by the fake hub itself.
@@ -345,6 +359,8 @@ pub struct Session {
     closed_at: Mutex<Option<Instant>>,
     /// Whether the library ended the stream (rather than the fake hub).
     closed_by_client: AtomicBool,
+    /// The status the fake hub ended the stream with (a refusal of the `Register`, a scripted close).
+    closed_with: Mutex<Option<Status>>,
     echo: AtomicBool,
     /// When the fake hub last echoed a heartbeat (L1-SILENT-HUB counts from it).
     last_echo: Mutex<Option<Instant>>,
@@ -356,6 +372,8 @@ pub struct Session {
     permits: Mutex<Permits>,
     /// The types of the latest `Register` (an empty one takes the instance out of the routing).
     types: Mutex<Vec<String>>,
+    /// The contracts and event contracts the latest accepted `Register` declared.
+    declared: Mutex<Declared>,
     /// Request ids the library cancelled: a late scripted answer for them is dropped.
     cancelled: Mutex<HashSet<String>>,
     /// The kind of every request the fake hub forwarded, by id (no `Cancel` for a command).
@@ -447,6 +465,7 @@ impl Session {
 
     /// Ends the stream with `status`, as a hub closing it.
     pub fn close(&self, status: Status) {
+        *self.closed_with.lock().unwrap() = Some(status.clone());
         if let Some(tx) = self.out.lock().unwrap().take() {
             let _ = tx.send(Err(status));
         }
@@ -475,6 +494,11 @@ impl Session {
         *self.closed_at.lock().unwrap()
     }
 
+    /// The status the fake hub ended the stream with, when it did.
+    pub fn closed_with(&self) -> Option<Status> {
+        self.closed_with.lock().unwrap().clone()
+    }
+
     pub fn closed_by_client(&self) -> bool {
         self.closed_by_client.load(Ordering::SeqCst)
     }
@@ -482,6 +506,21 @@ impl Session {
     /// The types the instance's latest `Register` listed on this stream.
     pub fn types(&self) -> Vec<String> {
         self.types.lock().unwrap().clone()
+    }
+
+    /// Every `Register` the library wrote on this stream, the first and the later ones, with its
+    /// contracts and event contracts as sent.
+    pub fn registers(&self) -> Vec<(Instant, Register)> {
+        self.select(|m| match &m.message {
+            Some(client_message::Message::Register(r)) => Some(r.clone()),
+            _ => None,
+        })
+    }
+
+    /// The contracts and event contracts of the latest `Register` the fake hub accepted, in
+    /// canonical form (what snodra-server would store and show).
+    pub fn declared(&self) -> Declared {
+        self.declared.lock().unwrap().clone()
     }
 
     /// Sends a request to the library as snodra-server forwards one: a unary or streaming request
@@ -698,6 +737,19 @@ fn first_register_refusal(r: &Register) -> Option<Status> {
     None
 }
 
+/// The contracts and event contracts of `r`, judged as snodra-server judges them against the
+/// contracts live on the hub (every open session's latest accepted `Register`).
+fn judge(inner: &Inner, r: &Register) -> Result<Declared, Status> {
+    let mut live = Live::default();
+    for s in inner.sessions.lock().unwrap().iter() {
+        if !s.is_closed() {
+            live.add(&s.declared.lock().unwrap());
+        }
+    }
+    catalogue::validate(r, inner.require_contracts.load(Ordering::SeqCst), &live)
+        .map_err(|e| Status::new(e.code, e.message))
+}
+
 fn register_types(r: &Register) -> Vec<String> {
     r.command_types
         .iter()
@@ -735,6 +787,7 @@ impl Hub for Service {
                 closed: AtomicBool::new(false),
                 closed_at: Mutex::new(None),
                 closed_by_client: AtomicBool::new(false),
+                closed_with: Mutex::new(None),
                 echo: AtomicBool::new(true),
                 last_echo: Mutex::new(None),
                 echo_before_ack: inner.echo_before_ack.load(Ordering::SeqCst),
@@ -743,6 +796,7 @@ impl Hub for Service {
                 acked_at: Mutex::new(None),
                 permits: Mutex::new(Permits::default()),
                 types: Mutex::new(Vec::new()),
+                declared: Mutex::new(Declared::default()),
                 cancelled: Mutex::new(HashSet::new()),
                 forwarded: Mutex::new(HashMap::new()),
                 peer_cert,
@@ -775,7 +829,12 @@ impl Hub for Service {
                 match &msg.message {
                     Some(M::Register(r)) if !registered => {
                         registered = true;
+                        let mut declared = Declared::default();
                         let refusal = first_register_refusal(r).or_else(|| {
+                            match judge(&inner, r) {
+                                Ok(d) => declared = d,
+                                Err(status) => return Some(status),
+                            }
                             inner
                                 .refusals
                                 .lock()
@@ -786,12 +845,16 @@ impl Hub for Service {
                         if let Some(status) = refusal {
                             session.close(status);
                         } else {
+                            *session.declared.lock().unwrap() = declared;
                             *session.types.lock().unwrap() = register_types(r);
                             {
                                 let mut p = session.permits.lock().unwrap();
                                 p.cap = r.initial_permits;
                                 p.available = r.initial_permits;
                             }
+                            // A request a check sent as soon as the frame was recorded waits in
+                            // the queue until the permits exist: forward it now.
+                            session.permits_returned(0, 0);
                             if ack_mode == AckMode::Auto {
                                 session.ack();
                             }
@@ -803,7 +866,16 @@ impl Hub for Service {
                         ));
                     }
                     Some(M::Register(r)) => {
-                        // A later Register replaces the types and is acked, best effort.
+                        // A later Register is judged like the first (a refusal closes the
+                        // stream), replaces the types and the contracts, and is acked, best
+                        // effort.
+                        match judge(&inner, r) {
+                            Ok(d) => *session.declared.lock().unwrap() = d,
+                            Err(status) => {
+                                session.close(status);
+                                continue;
+                            }
+                        }
                         *session.types.lock().unwrap() = register_types(r);
                         if session.acked() {
                             let ack = session.ack.lock().unwrap().clone();

@@ -15,6 +15,7 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use snodra_messaging::hub::{ScatterOptions, Sender};
+use snodra_messaging::schema::MessageSchema;
 use snodra_messaging::{
     Config, Guard, HubOAuth2, HubTls, MessageContext, MessagingError, RetryPolicy, SecretString,
     SendOptions, SnodraMessaging, StreamOptions, SubscriptionOptions, message_type,
@@ -23,13 +24,14 @@ use tokio::sync::Notify;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-/// Declares a message whose payload is any JSON document.
+/// Declares a message whose payload is any JSON document (its schema is `{"$schema", "title"}`),
+/// optionally at a version.
 macro_rules! json_message {
-    ($name:ident, $wire:literal) => {
-        #[derive(Clone, Debug, Serialize, Deserialize)]
+    ($name:ident, $wire:literal $(, $key:ident = $value:expr)*) => {
+        #[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
         #[serde(transparent)]
         struct $name(Value);
-        message_type!($name, $wire);
+        message_type!($name, $wire $(, $key = $value)*);
     };
 }
 
@@ -48,23 +50,35 @@ json_message!(Send, "conformance.Send");
 json_message!(Outcome, "conformance.Outcome");
 json_message!(View, "conformance.View");
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 struct Strict {
     count: i64,
 }
 message_type!(Strict, "conformance.Strict");
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 struct Guarded {
     count: i64,
 }
 message_type!(Guarded, "conformance.Guarded");
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
 struct Watch {
     topic: String,
 }
 message_type!(Watch, "conformance.Watch");
+
+// The one type of the service that is not at version 1 (docs/contract.md, `conformance.Versioned`):
+// its request type is at version 2 and its reply type, a message type of its own, at version 3.
+json_message!(Versioned, "conformance.Versioned", version = 2);
+
+#[derive(Clone, Debug, Serialize, Deserialize, MessageSchema)]
+#[serde(rename_all = "camelCase")]
+struct VersionedAnswer {
+    instance_id: String,
+    headers: HashMap<String, String>,
+}
+message_type!(VersionedAnswer, "conformance.VersionedAnswer", version = 3);
 
 // The types the runner serves (or nobody, for Missing), sent by `conformance.Send` and `Relay`.
 json_message!(Probe, "conformance.runner.Probe");
@@ -109,6 +123,9 @@ impl snodra_messaging::StreamingQuery for Stream {
 impl snodra_messaging::SubscriptionQuery for Watch {
     type Initial = Value;
     type Update = Value;
+}
+impl snodra_messaging::Command for Versioned {
+    type Reply = VersionedAnswer;
 }
 impl snodra_messaging::Command for Emit {
     type Reply = Value;
@@ -279,7 +296,8 @@ struct Shared {
     emitter: snodra_messaging::QueryUpdateEmitter,
     ops: Mutex<HashMap<String, Option<Value>>>,
     op_done: Notify,
-    app: OnceLock<SnodraMessaging>,
+    /// The started app: read by `conformance.View`, taken for the graceful shutdown.
+    app: Mutex<Option<SnodraMessaging>>,
 }
 
 #[tokio::main]
@@ -304,7 +322,7 @@ async fn main() {
         emitter: builder.emitter(),
         ops: Mutex::new(HashMap::new()),
         op_done: Notify::new(),
-        app: OnceLock::new(),
+        app: Mutex::new(None),
     });
     let s = Arc::clone(&shared);
     let builder = builder
@@ -323,6 +341,18 @@ async fn main() {
             }
         })
         .command::<Done, _, _>(|_, _| async { Ok(()) })
+        .command::<Versioned, _, _>({
+            let s = s.clone();
+            move |_, ctx| {
+                let s = s.clone();
+                async move {
+                    Ok(VersionedAnswer {
+                        instance_id: s.instance.clone(),
+                        headers: ctx.headers.clone(),
+                    })
+                }
+            }
+        })
         .command::<Sleep, _, _>({
             let s = s.clone();
             move |m, _| {
@@ -489,20 +519,21 @@ async fn main() {
     } else {
         builder
     };
+    // The handler first: a SIGTERM during the start is a graceful stop, not the default action.
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("SIGTERM handler");
     let app = builder.start().await.expect("the service did not start");
-    let _ = shared.app.set(app);
-    shutdown_signal().await;
-    // Hand the app back for a graceful shutdown (no handler holds it).
-    if let Ok(shared) = Arc::try_unwrap(shared)
-        && let Some(app) = shared.app.into_inner()
-    {
+    *shared.app.lock().unwrap() = Some(app);
+    shutdown_signal(&mut term).await;
+    // The graceful shutdown: the empty Register first (the handlers hold the shared state too, so
+    // the app is taken out of it).
+    let app = shared.app.lock().unwrap().take();
+    if let Some(app) = app {
         app.shutdown().await;
     }
 }
 
-async fn shutdown_signal() {
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .expect("SIGTERM handler");
+async fn shutdown_signal(term: &mut tokio::signal::unix::Signal) {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
@@ -523,7 +554,7 @@ impl Shared {
         json!({
             "service": self.service,
             "instanceId": self.instance,
-            "hubIds": self.app.get().map(|a| a.hub_ids()).unwrap_or_default(),
+            "hubIds": self.app.lock().unwrap().as_ref().map(|a| a.hub_ids()).unwrap_or_default(),
             "lastRejection": if mutation("hide-rejection") { None } else { self.latest_rejection() },
             "subscriptionsServed": self.emitter.open_subscriptions(),
             // A policy is configured (CONFORMANCE_RETRY_*); the Rust library also takes one per call.
@@ -534,7 +565,7 @@ impl Shared {
     /// The newest refusal of this instance's registration by any hub, as the library keeps it
     /// (`SnodraMessaging::latest_rejection`: never cleared by a later acceptance), `CODE: message`.
     fn latest_rejection(&self) -> Option<String> {
-        let rejection = self.app.get()?.latest_rejection()?;
+        let rejection = self.app.lock().unwrap().as_ref()?.latest_rejection()?;
         Some(format!(
             "{}: {}",
             rejection.code,
@@ -627,6 +658,12 @@ impl Shared {
             "echo" => self.sender.send_command(&Echo(payload), options).await,
             "echo-query" => self.sender.send_query(&EchoQuery(payload), options).await,
             "shared-query" => self.sender.send_query(&SharedQuery(payload), options).await,
+            "versioned" => {
+                return match self.sender.send_command(&Versioned(payload), options).await {
+                    Ok(answer) => json!({ "result": "ok", "payload": answer }),
+                    Err(e) => failed(&e),
+                };
+            }
             other => return json!({ "result": "unsupported", "reason": format!("target {other}") }),
         };
         match reply {
@@ -769,7 +806,7 @@ fn failed(e: &MessagingError) -> Value {
         }
         MessagingError::HubUnavailable(_) => ("never-sent", None),
         MessagingError::HubConnectionLost(_) => ("outcome-unknown", None),
-        MessagingError::NoHandler(_) => ("code", Some("NO_HANDLER")),
+        MessagingError::NoHandler { .. } => ("code", Some("NO_HANDLER")),
         MessagingError::Timeout(_) => ("code", Some("TIMEOUT")),
         MessagingError::HandlerDisconnected(_) => ("code", Some("HANDLER_DISCONNECTED")),
         MessagingError::HandlerBusy { .. } => ("code", Some("RESOURCE_EXHAUSTED")),

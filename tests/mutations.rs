@@ -40,6 +40,13 @@ const REQUESTS: &[&str] = &[
     "L1-PERMITS",
 ];
 const MODES: &[&str] = &["L1-STREAM", "L1-SUBSCRIBE", "L1-LOST-STREAM"];
+const CONTRACTS: &[&str] = &[
+    "L1-CONTRACTS",
+    "L1-CONTRACT-VERSIONS",
+    "L1-VERSION-HEADERS",
+    "L1-EMPTY-CONTRACTS",
+    "L1-CONTRACT-REFUSED",
+];
 const CREDENTIALS: &[&str] = &["L1-TOKEN", "L1-JWT", "L1-MTLS", "L1-TLS"];
 const HUBS: &[&str] = &[
     "L1-HUBS",
@@ -150,7 +157,14 @@ const VIOLATIONS: &[Mutation] = &[
         CONNECTION,
         &[],
     ),
-    ("no-backoff", "L1-RECONNECT", "no backoff", CONNECTION, &[]),
+    // Without a wait the refused Registers of L1-REJECTION come too soon as well.
+    (
+        "no-backoff",
+        "L1-RECONNECT",
+        "no backoff",
+        CONNECTION,
+        &["L1-REJECTION"],
+    ),
     // A report at once, then every 7 s: the extra report is allowed, the 7 s gap is not.
     (
         "rare-status",
@@ -254,6 +268,43 @@ const VIOLATIONS: &[Mutation] = &[
         "L1-MTLS",
         "renewed certificate was not presented",
         CREDENTIALS,
+        &[],
+    ),
+    // A service that sends no contracts: nothing to compare either, so the checks that read
+    // the contracts of the Register fail with it.
+    (
+        "no-contracts",
+        "L1-CONTRACTS",
+        "no contract for 15 of the 15 listed types",
+        CONTRACTS,
+        &["L1-CONTRACT-VERSIONS", "L1-EMPTY-CONTRACTS"],
+    ),
+    (
+        "unversioned",
+        "L1-CONTRACT-VERSIONS",
+        "declared at payload version 1, response version 1",
+        CONTRACTS,
+        &[],
+    ),
+    (
+        "no-version-headers",
+        "L1-VERSION-HEADERS",
+        "without both version headers",
+        CONTRACTS,
+        &[],
+    ),
+    (
+        "drain-keeps-contracts",
+        "L1-EMPTY-CONTRACTS",
+        "lists no type but declares 15 contracts",
+        CONTRACTS,
+        &[],
+    ),
+    (
+        "tight-refusal",
+        "L1-CONTRACT-REFUSED",
+        "at most one Register to a hub within a second",
+        CONTRACTS,
         &[],
     ),
     // A keyed request's first hub is the rendezvous winner: a wrong winner breaks the failover

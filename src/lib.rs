@@ -10,7 +10,9 @@ pub mod proto {
     tonic::include_proto!("snodra.hub.v1");
 }
 
+pub mod catalogue;
 pub mod checks;
+pub mod contracts;
 pub mod fake_hub;
 pub mod identity;
 pub mod peer;
@@ -20,6 +22,6 @@ pub mod sut;
 pub mod wire;
 
 /// The version of the conformance contract the runner checks (`docs/contract.md`).
-pub const CONFORMANCE_VERSION: u32 = 1;
+pub const CONFORMANCE_VERSION: u32 = 2;
 /// The runner's own version.
 pub const RUNNER_VERSION: &str = env!("CARGO_PKG_VERSION");

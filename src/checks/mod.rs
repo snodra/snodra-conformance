@@ -5,6 +5,7 @@
 //! instance ids), its own fake hubs, and is bounded in time; nothing is shared between checks
 //! but the run's options and the identity provider.
 
+mod catalogue;
 mod connection;
 mod credentials;
 mod hubs;
@@ -37,6 +38,16 @@ pub struct SutRef(Arc<Mutex<Option<Sut>>>);
 impl SutRef {
     pub fn is_running(&self) -> bool {
         self.0.lock().unwrap().as_mut().is_some_and(Sut::is_running)
+    }
+
+    /// Stops the instance now, as the contract says (SIGTERM, a kill after `grace`); whether it
+    /// stopped on SIGTERM alone.
+    pub async fn stop(&self, grace: Duration) -> bool {
+        let taken = self.0.lock().unwrap().take();
+        match taken {
+            Some(mut sut) => sut.stop(grace).await,
+            None => true,
+        }
     }
 
     /// Why the instance is gone, if it is.
@@ -189,6 +200,16 @@ pub fn level_1() -> Vec<Check> {
         check!("L1-HUB-PERMITS", Nothing, hubs::hub_permits),
         check!("L1-HUB-FAILOVER", Nothing, hubs::hub_failover),
         check!("L1-STATUS", Nothing, connection::status),
+        check!("L1-CONTRACTS", Nothing, catalogue::contracts),
+        check!(
+            "L1-CONTRACT-VERSIONS",
+            Nothing,
+            catalogue::contract_versions
+        ),
+        check!("L1-VERSION-HEADERS", Nothing, catalogue::version_headers),
+        check!("L1-EMPTY-CONTRACTS", Nothing, catalogue::empty_contracts),
+        check!("L1-CONTRACT-REFUSED", Nothing, catalogue::contract_refused),
+        check!("L1-CATALOGUE", Hub, catalogue::catalogue),
     ]
 }
 
@@ -222,6 +243,16 @@ pub async fn preflight(options: &Options) -> Result<String, String> {
         }
         if let Some(death) = sut.death() {
             return Err(format!("pre-flight: {death}"));
+        }
+        // The fake hub judges the contracts as snodra-server does: a refused Register is said so.
+        if let Some(status) = fake.sessions().iter().find_map(|s| s.closed_with()) {
+            let _ = sut.stop(Duration::from_secs(5)).await;
+            return Err(format!(
+                "pre-flight: the fake hub refused the service's Register with {:?}: {} (log {})",
+                status.code(),
+                status.message(),
+                sut.log.display()
+            ));
         }
         if started.elapsed() > options.startup {
             return Err(format!(

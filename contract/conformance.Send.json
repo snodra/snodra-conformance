@@ -37,9 +37,10 @@
             "probe-stream",
             "stream",
             "probe-watch",
-            "watch"
+            "watch",
+            "versioned"
           ],
-          "description": "probe: conformance.runner.Probe (command); probe-query: conformance.runner.ProbeQuery; missing: conformance.runner.Missing; echo, echo-query, shared-query: the service's own types; probe-stream: conformance.runner.ProbeStream; stream: conformance.Stream; probe-watch: conformance.runner.ProbeWatch; watch: conformance.Watch"
+          "description": "probe: conformance.runner.Probe (command); probe-query: conformance.runner.ProbeQuery; missing: conformance.runner.Missing; echo, echo-query, shared-query: the service's own types; probe-stream: conformance.runner.ProbeStream; stream: conformance.Stream; probe-watch: conformance.runner.ProbeWatch; watch: conformance.Watch; versioned: conformance.Versioned (a command at payload version 2 and response version 3)"
         },
         "payload": {
           "description": "the request's payload (for the runner's types often a script)"

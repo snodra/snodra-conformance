@@ -31,9 +31,15 @@ conformance contract — connects it to a real Snodra Server and to fake hubs of
   handshake and its refusals, heartbeats, silent hubs and reconnects, timeouts, every error code,
   never-sent and unknown outcomes, retries, permits, streaming and subscription credit, lost streams,
   credentials (token, JWT, client certificates, TLS), and routing, permits and failover over two hubs
-  (the same request id and the caller's full timeout on every hop).
+  (the same request id and the caller's full timeout on every hop), and message contracts: the
+  contract of every type a service declares, the version headers on every request, the empty
+  `Register` of a drain, the refusal of a contract. The fake hubs judge contracts as the server with
+  its schema catalogue on does.
 - **Real server checks**: an idle instance stays registered, commands and point queries through the
-  hub with a routing key, shared query types, scatter-gather, and the topology of two real hubs.
+  hub with a routing key, shared query types, scatter-gather, the topology of two real hubs, and the
+  server's schema catalogue (`Catalog.List`) showing the service's contracts. The hub's image needs
+  its catalogue on (the default) and the runner's own instances declare their contracts, so the hub is
+  `snodra-server` 0.7 or later.
 - **Mutation matrix**: deliberately broken services (the reference service broken at its contract
   boundary, and `violator/`, a client that breaks one protocol rule at a time) each make the check that
   proves the broken rule fail, and leave the other checks of its group with their usual verdict
@@ -125,7 +131,9 @@ release is edited, not duplicated. **Re-run all jobs** on a run that released do
 `main` has moved to its release commit. If the failure needs a change to the code, that version is never
 finished: the next `fix` releases the next patch.
 
-The checks run against the hub image pinned in `.github/workflows/ci.yml`. The repository variable
+The checks run against the hub image pinned in `.github/workflows/ci.yml` (0.8.0). The tests start the image named by `SNODRA_SERVER_IMAGE` (default `snodra-server:dev`, which CI
+tags from the pulled image); a local run names the release explicitly:
+`SNODRA_SERVER_IMAGE=snodra/snodra-server:0.8.0 cargo test --workspace --all-features -- --test-threads=1`. The repository variable
 `SNODRA_SERVER_VERSION`, when set, overrides it.
 
 ## License

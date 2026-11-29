@@ -12,10 +12,12 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Endpoint;
 
+use crate::proto::catalog_client::CatalogClient;
 use crate::proto::hub_client::HubClient;
 use crate::proto::{
-    Heartbeat, Register, Reply, ReplyEnd, ReplyPart, Request, RequestKind, ServerMessage,
-    TopologyRequest, TopologyResponse, client_message, reply, server_message,
+    CatalogEntry, Heartbeat, ListCatalogRequest, MessageContract, Register, Reply, ReplyEnd,
+    ReplyPart, Request, RequestKind, ServerMessage, TopologyRequest, TopologyResponse,
+    client_message, reply, server_message,
 };
 use crate::wire::{self, WireError};
 
@@ -78,6 +80,20 @@ pub struct Registration {
     pub commands: Vec<String>,
     pub queries: Vec<String>,
     pub shared: Vec<String>,
+    /// The contracts to declare instead of the ones `contract/` gives for the types above (a
+    /// type another instance serves too must declare the schemas that instance declared).
+    pub contracts: Vec<MessageContract>,
+}
+
+impl Registration {
+    /// The contracts the `Register` declares: `contracts` when given, else one per type, from
+    /// `contract/*.json` (any JSON value, version 1, for a type no file names).
+    fn declared(&self) -> Vec<MessageContract> {
+        if !self.contracts.is_empty() {
+            return self.contracts.clone();
+        }
+        crate::contracts::for_types(&self.commands, &self.queries, &self.shared, &[])
+    }
 }
 
 pub fn endpoint(address: &str) -> String {
@@ -110,6 +126,7 @@ impl Peer {
             command_types: registration.commands.clone(),
             query_types: registration.queries.clone(),
             shared_query_types: registration.shared.clone(),
+            contracts: registration.declared(),
             initial_permits: 4096,
             client_version: format!("snodra-conformance/{}", crate::RUNNER_VERSION),
             ..Register::default()
@@ -318,4 +335,29 @@ pub async fn topology(address: &str) -> Result<TopologyResponse, String> {
     tokio::time::timeout(Duration::from_secs(10), snapshot)
         .await
         .map_err(|_| format!("the hub at {address} did not answer Topology within 10 s"))?
+}
+
+/// The hub's live catalogue of command and query contracts (`Catalog.List`, within 10 s):
+/// `UNIMPLEMENTED` from a hub that has no `Catalog` service, an empty list from one whose
+/// catalogue is off.
+pub async fn catalogue(address: &str) -> Result<Vec<CatalogEntry>, tonic::Status> {
+    let list = async {
+        let channel = Endpoint::from_shared(endpoint(address))
+            .map_err(|e| tonic::Status::invalid_argument(e.to_string()))?
+            .connect_timeout(Duration::from_secs(5))
+            .connect()
+            .await
+            .map_err(|e| tonic::Status::unavailable(format!("cannot reach {address}: {e}")))?;
+        CatalogClient::new(channel)
+            .list(ListCatalogRequest {})
+            .await
+            .map(|r| r.into_inner().entries)
+    };
+    tokio::time::timeout(Duration::from_secs(10), list)
+        .await
+        .map_err(|_| {
+            tonic::Status::deadline_exceeded(format!(
+                "the hub at {address} did not answer Catalog.List within 10 s"
+            ))
+        })?
 }

@@ -1,4 +1,4 @@
-//! The reference service against real hubs (`snodra-server:dev` by default, `SNODRA_SERVER_IMAGE`
+//! The reference service against real hubs (`SNODRA_SERVER_IMAGE`, default `snodra-server:dev`
 //! to change it) and the runner's fake hubs: the whole level on one hub, then the two-hub part of
 //! L1-HUBS on two. Needs Docker.
 //!
@@ -42,6 +42,13 @@ async fn rust_reference_passes_level_1() {
         Report::new("conformance-rust", 1, false, verdicts.clone()).text()
     );
     let mut wrong = expect(&verdicts);
+    // The reference service leaves its hub with an empty Register: the check must have seen it.
+    if !support::verdict(&verdicts, "L1-EMPTY-CONTRACTS")
+        .detail
+        .contains("Register(s) without types on SIGTERM")
+    {
+        wrong.push("L1-EMPTY-CONTRACTS saw no drain of the reference service".into());
+    }
     // Two hubs: L1-HUBS with its part on two real hubs.
     let (_h2, b) = support::hub_container().await;
     let two = support::run(&["L1-HUBS"], &[], vec![a, b]).await;

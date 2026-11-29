@@ -13,7 +13,7 @@ use crate::fake_hub::Session;
 use crate::peer::{self, Peer, Registration};
 use crate::proto::client_message::Message as M;
 use crate::proto::server_message::Message as S;
-use crate::proto::{Flow, ReplyEnd, ReplyPart, Request, RequestKind, RequestMode};
+use crate::proto::{Flow, MessageContract, ReplyEnd, ReplyPart, Request, RequestKind, RequestMode};
 use crate::wire;
 
 fn runner(service: &str) -> Registration {
@@ -23,24 +23,46 @@ fn runner(service: &str) -> Registration {
     }
 }
 
+/// The contract of the shared type the service declared, as the hub keeps it: the owner the runner
+/// registers beside the service declares the same one, whatever the library generated (two
+/// instances of one shared type declare one contract). `None` when the hub's catalogue is off.
+async fn live_shared_contract(hub: &str) -> Option<MessageContract> {
+    let entries = peer::catalogue(hub).await.ok()?;
+    let e = entries
+        .into_iter()
+        .find(|e| e.r#type == "conformance.SharedQuery")?;
+    Some(MessageContract {
+        r#type: e.r#type,
+        kind: e.kind,
+        shared: true,
+        subscription: false,
+        payload_version: e.payload_version,
+        response_version: e.response_version,
+        payload_schema: e.payload_schema,
+        response_schema: e.response_schema,
+        schema_override: false,
+    })
+}
+
 pub async fn shared(run: Run) -> CheckResult {
     let hub = run.hub();
-    let owner = Peer::connect(
-        &hub,
-        Registration {
-            shared: vec!["conformance.SharedQuery".into()],
-            ..runner("conformance-runner")
-        },
-        |p, r| p.answer(&r.id, &json!({ "service": "conformance-runner" })),
-    )
-    .await
-    .map_err(Problem::Fail)?;
     let sender = Peer::connect(&hub, runner("conformance-runner-sender"), |_, _| {})
         .await
         .map_err(Problem::Fail)?;
     let spec = run.spec(vec![hub.clone()]);
     let _sut = run.launch(&spec)?;
     echo_until_ready(&sender, run.startup()).await?;
+    let owner = Peer::connect(
+        &hub,
+        Registration {
+            shared: vec!["conformance.SharedQuery".into()],
+            contracts: live_shared_contract(&hub).await.into_iter().collect(),
+            ..runner("conformance-runner")
+        },
+        |p, r| p.answer(&r.id, &json!({ "service": "conformance-runner" })),
+    )
+    .await
+    .map_err(Problem::Fail)?;
     let service = &run.options().service;
     let me = instance_of(&hub, &spec.instance).await?;
     ensure!(

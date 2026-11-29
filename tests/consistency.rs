@@ -2,7 +2,7 @@
 //! heartbeat, unary requests the hub answers itself, the refusals of a first frame (with their
 //! status messages; the hub's own instance prefix and service name among them), permits and
 //! queueing with a grant raising the cap, a later Register's ack, Cancel for a stream and none for
-//! a command, a half-close) runs against a fake hub and against `snodra-server:dev` (Docker), and
+//! a command, a half-close) runs against a fake hub and against `snodra-server` (Docker, `SNODRA_SERVER_IMAGE`), and
 //! both must yield the same observable sequence. What the fake hub deliberately does differently
 //! is listed in the conformance page of the Snodra docs
 //! (<https://snodra.damoreira.com/docs/library-authors/conformance/>).
@@ -20,7 +20,7 @@ use snodra_conformance::proto::{
     ClientMessage, Heartbeat, Permits, Register, RequestKind, RequestMode, ServerMessage,
     client_message, server_message,
 };
-use snodra_conformance::wire;
+use snodra_conformance::{contracts, wire};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -34,10 +34,26 @@ fn register(service: &str, permits: u32) -> ClientMessage {
 }
 
 fn register_as(service: &str, instance: &str, permits: u32) -> ClientMessage {
+    register_with(service, instance, permits, true, "{}")
+}
+
+/// A `Register` of one query type, with its contract (any JSON, `schema` for the payload) or
+/// without one.
+fn register_with(
+    service: &str,
+    instance: &str,
+    permits: u32,
+    contract: bool,
+    schema: &str,
+) -> ClientMessage {
+    let queries = vec!["consistency.Served".to_string()];
+    let mut contracts = contracts::for_types(&[], &queries, &[], &[]);
+    contracts[0].payload_schema = schema.as_bytes().to_vec();
     wire::client(client_message::Message::Register(Register {
         service_name: service.into(),
         instance_id: instance.into(),
-        query_types: vec!["consistency.Served".into()],
+        query_types: queries,
+        contracts: if contract { contracts } else { Vec::new() },
         initial_permits: permits,
         ..Register::default()
     }))
@@ -146,6 +162,32 @@ async fn script(addr: &str) -> Vec<Vec<String>> {
         session(
             addr,
             vec![register_as("snodra-server", "consistency-2", 4)],
+            vec![],
+        )
+        .await,
+        // The contracts of a Register (catalogue on): a type listed without one, and a schema that
+        // is not an object, are INVALID_ARGUMENT.
+        session(
+            addr,
+            vec![register_with(
+                "consistency",
+                "consistency-3",
+                4,
+                false,
+                "{}",
+            )],
+            vec![],
+        )
+        .await,
+        session(
+            addr,
+            vec![register_with(
+                "consistency",
+                "consistency-4",
+                4,
+                true,
+                "[1]",
+            )],
             vec![],
         )
         .await,
@@ -260,6 +302,7 @@ fn handler_register(permits: u32, later: bool) -> ClientMessage {
     wire::client(client_message::Message::Register(Register {
         service_name: "consistency-handler".into(),
         instance_id: "consistency-handler-1".into(),
+        contracts: contracts::for_types(&[COMMAND.to_string()], &queries, &[], &[]),
         query_types: queries,
         command_types: vec![COMMAND.into()],
         initial_permits: permits,
@@ -413,8 +456,10 @@ async fn flow(addr: &str, driver: &Driver) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_fake_hub_answers_the_script_as_snodra_server_does() {
     let fake = FakeHub::start("fake-hub-consistency").await;
+    fake.require_contracts(true);
     let from_fake = script(&fake.address()).await;
     let fake = Arc::new(FakeHub::start("fake-hub-consistency-2").await);
+    fake.require_contracts(true);
     let fake_flow = flow(&fake.address(), &Driver::Fake(Arc::clone(&fake))).await;
     let (_hub, addr) = support::hub_container().await;
     let from_hub = script(&addr).await;

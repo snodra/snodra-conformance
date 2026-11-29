@@ -101,7 +101,7 @@ jobs:
       # The repository variable SNODRA_SERVER_VERSION, when set, overrides the hub version pinned here.
       - name: the server image every check needs
         env:
-          SERVER: snodra/snodra-server:${{ vars.SNODRA_SERVER_VERSION || '0.6.0' }}
+          SERVER: snodra/snodra-server:${{ vars.SNODRA_SERVER_VERSION || '0.8.0' }}
         run: |
           docker pull "$SERVER"
           docker tag "$SERVER" snodra-server:dev

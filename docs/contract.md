@@ -1,4 +1,4 @@
-# The conformance contract (version 1)
+# The conformance contract (version 2)
 
 This page is for anyone writing a Snodra library and for the conformance runner's maintainers: it specifies the
 **conformance service** a library under test runs, the fixed `conformance.*` message types it handles, and how the
@@ -13,10 +13,16 @@ the protocol; this page adds only what the conformance service must do on top of
 
 ## Versions
 
-The contract has a version, `1`; the runner prints the version it checks and its own. A change that a conformance
+The contract has a version, `2`; the runner prints the version it checks and its own. A change that a conformance
 service written for the current version would fail is a new contract version: a type or a field the service must
 handle, a changed behaviour or answer, a renamed variable. Adding a check that uses only what the service already
 does, tightening a check to the rule it proves, or an optional field is a new runner version only.
+
+- **Version 2** adds [message contracts](https://snodra.damoreira.com/docs/library-authors/contracts/) to level 1: the
+  service declares a contract for every type it serves, and sends the two version headers on every request. It
+  handles one more type, `conformance.Versioned`, and `conformance.Send` takes one more target, `versioned`. A
+  service of version 1 fails the new checks (`L1-CONTRACTS` and the five after it), and nothing else.
+- **Version 1** was the first: the checks of the protocol, requests, modes, credentials and hubs.
 
 ## How a run works
 
@@ -69,7 +75,8 @@ the runner stops every instance that way, and its pre-flight ends the run when t
 | `CONFORMANCE_TLS_CLIENT_CERT`, `CONFORMANCE_TLS_CLIENT_KEY` | mutual TLS: the client certificate (PEM, `snodra://service/<name>`) and its key; the runner replaces the files to renew them |
 | `CONFORMANCE_JWKS_URL`, `CONFORMANCE_ISSUER` | callers' tokens (the `authorization` header) are validated against this JWKS (RS256) and issuer; only `L1-IDENTITY` (which calls `conformance.Guarded`) and `L1-PROPAGATION` (which relays a caller's token) set them |
 
-The service registers every type of [the next section](#the-services-types) at start, with one exception:
+The service registers every type of [the next section](#the-services-types) at start, each with its message contract
+([below](#message-contracts)), with one exception:
 `conformance.Guarded` is registered only when `CONFORMANCE_JWKS_URL` is set. A handler that requires an authenticated
 caller needs a JWKS to verify the caller's token, and a library refuses to start one without it
 ([messages.md, Forwarded identity](https://snodra.damoreira.com/docs/library-authors/messages/#forwarded-identity)). Without
@@ -86,6 +93,7 @@ error (the runner keeps them per instance), and stops on SIGTERM within 5 s. It 
 | `conformance.Echo` | command, unary | answers `{payload, headers, instanceId, requestId}`: the payload unchanged, every request header the handler saw, its instance id, the request id when the library exposes it |
 | `conformance.EchoQuery` | query, unary | the same, as a query |
 | `conformance.Done` | command, unary | a command without a result: answers `{}` |
+| `conformance.Versioned` | command, unary | the only type at versions other than 1: its request type is at **payload version 2** and its reply type, a message type of its own, at **response version 3**, so its contract is `(conformance.Versioned, 2, 3)`; answers `{instanceId, headers}`: its instance id and every request header the handler saw |
 | `conformance.Sleep` | command, unary | sleeps `ms`, then answers `{instanceId, sleptMs}` |
 | `conformance.SleepQuery` | query, unary | the same, as a query: the target the runner cancels as a scatter-gather target (snodra-server cancels only queries) |
 | `conformance.Fail` | command, unary | fails as a handler raising an application error: `HANDLER_ERROR`, the message containing `message`, the details the JSON text of `details` |
@@ -110,6 +118,25 @@ nowhere fails `L1-REJECTION`.
 Everything else is the library's own behaviour: the conformance service writes these handlers the way an application
 would, with the library's API, and never works around the library (no hand-written frames, no error mapping of its
 own beyond reporting outcomes).
+
+## Message contracts
+
+A hub with its schema catalogue on (snodra-server by default) refuses a `Register` that lists a type without its
+[contract](https://snodra.damoreira.com/docs/library-authors/contracts/), so the conformance service declares one
+for every type it serves, through the library's own API, as an application would: it never builds a
+`MessageContract` frame by hand. Its message types are written the way an application writes them, and the library
+generates the documents:
+
+- a type whose payload is any JSON value (most of them) has the document `{"$schema", "title"}`, with the title of
+  the type; the library's own rules for a reply without a name apply to the answers;
+- a type whose payload or answer has a fixed shape may be described by the library's generator or by a checked-in
+  schema taken from `contract/` (an override): the runner does not compare the documents with the files, it checks
+  that the contract is well formed ([`L1-CONTRACTS`](#how-each-check-is-proved)) and that a hub accepts it. The
+  files in `contract/` are what the runner's own instance declares for the `conformance.runner.*` types
+  (`$defs.payload` and `$defs.answer`, `item`, or `initial` and `update` together), at version 1;
+- `conformance.Versioned` is declared at payload version 2 and response version 3 and is served at them.
+
+The service has no event handler, so it declares no event contract.
 
 ## The runner's types
 
@@ -148,7 +175,7 @@ The payload ([schema](../contract/conformance.Send.json)):
 | Field | Meaning |
 |---|---|
 | `op` | `unary`, `scatter` (a scatter-gather), `stream`, `subscribe` |
-| `target` | `probe`, `probe-query`, `missing`, `probe-stream`, `probe-watch` (the runner's types); `echo`, `echo-query`, `shared-query`, `stream`, `watch` (the service's own, [below](#sends-to-the-services-own-types)) |
+| `target` | `probe`, `probe-query`, `missing`, `probe-stream`, `probe-watch` (the runner's types); `echo`, `echo-query`, `shared-query`, `stream`, `watch`, `versioned` (the service's own, [below](#sends-to-the-services-own-types)) |
 | `payload` | the request's payload |
 | `routingKey`, `timeoutMs`, `headers` | the caller's routing key, its timeout (absent: the caller chose none) and headers added through the library's generic header option |
 | `retry` | optional: `{maxAttempts, initialBackoffMs}` for this call only, for a library that takes a policy per call (the runner sets the policy for every send with `CONFORMANCE_RETRY_*`) |
@@ -182,8 +209,10 @@ So a unary `conformance.Send` to `echo` or `echo-query` never reaches the hub un
 "always route through the hub" setting. A scatter-gather, a stream, a subscription and a query of a shared type always
 go through the hub.
 
-No level-1 check sends to the service's own types: the checks send only to the runner's types, which the service never
-handles, so the setting changes no verdict. The interoperability harness (`interop/`) does send to them, to make one
+Two level-1 checks send to the service's own `conformance.Versioned` (`L1-VERSION-HEADERS`, on a fake hub, and
+`L1-CATALOGUE`, on a real hub, which routes by the contract's versions), and the first accepts the answer of a service
+that handled the send in-process: the handler saw both version headers either way. No other level-1 check sends to the
+service's own types, so the setting changes no other verdict. The interoperability harness (`interop/`) does send to them, to make one
 language call another through the hub. A conformance service should therefore turn the setting on, or let it be
 turned on through its environment. The reference service and the Go and Python conformance services turn it on
 themselves; the Kotlin conformance service keeps the library's default, and the harness turns it on through the
@@ -231,6 +260,12 @@ time bound comes from the rule the check proves, with a tolerance for scheduling
 | `L1-HUB-PERMITS` | fake | capacity 5 offers 3 to each; one hub gone: the other gets `Permits{count 2, grant 5}`; the hub back gets 3 |
 | `L1-HUB-FAILOVER` | fake | `NO_HANDLER` from the first hub (rendezvous order for a key, round-robin otherwise): the same id on the other hub, and every hop carries the caller's full timeout (`Request.timeout_ms` 5000 on both, never what is left); both declining: `NO_HANDLER` within 1.5 s |
 | `L1-STATUS` | fake | two hubs: an `InstanceStatus` at least every 5 s (no two more than 6.5 s apart, and none missing for 6.5 s at the end of the observation; extra reports are allowed) on each stream, naming both hub ids and the two handlers running |
+| `L1-CONTRACTS` | fake | the first `Register` carries exactly one `MessageContract` for each type it lists as a command, query or shared query (none for another type, none twice), with `kind`, `shared` and `subscription` agreeing with the lists the type is in, and each of the two schemas a JSON object of at most 64 KiB nested at most 100 levels; no event contract (the service consumes no event). The fake hub judges it as snodra-server does with its catalogue on, so the failure names the hub's own reason |
+| `L1-CONTRACT-VERSIONS` | fake | `conformance.Versioned` is declared at payload version 2 and response version 3 (a version of 0 or 1 is another contract), and every other type at (1, 1): a library takes the version of a type from the type, and one that always declares 1 fails here |
+| `L1-VERSION-HEADERS` | fake | `conformance.Send` in every mode (unary command and query, scatter-gather, streaming, subscription) and a nested request of `conformance.Relay`: every request the service sends carries both `snodra-schema-version` and `snodra-response-schema-version`, explicit also for version 1, and with 2 and 3 for `conformance.Versioned` (seen at the hub, or in the handler's own `headers` when the library answered in-process); a call that sets either header, in any letter case, is `refused` and sends nothing |
+| `L1-EMPTY-CONTRACTS` | fake | after the first `Register`, SIGTERM: a `Register` that lists no type (the drain) carries no contract and no event contract (snodra-server refuses a contract for a type the `Register` does not list). The runner says when the service wrote no empty `Register` at all, which is allowed |
+| `L1-CONTRACT-REFUSED` | fake | three `Register`s refused with `FAILED_PRECONDITION` (a contract live with another schema): the process keeps running, no two `Register`s come within a second (at most one per second to that hub, at most the 5 s cap), and `conformance.View` exposes the hub's message as the last refusal |
+| `L1-CATALOGUE` | hub | `Catalog.List` of the real hub shows every type the instance handles under the service name, with its kind and a payload and a response schema, `conformance.Versioned` live at (payload 2, response 3), and a send to `conformance.Versioned` through the hub (routed by the two headers to exactly that contract) succeeds. Skipped on a hub without a `Catalog` service or with its catalogue off |
 
 What no check can observe from outside is listed in
 [the conformance page](https://snodra.damoreira.com/docs/library-authors/conformance/#what-the-runner-checks).

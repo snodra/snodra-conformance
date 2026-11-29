@@ -7,7 +7,8 @@
 //! no-backoff, signed-rendezvous, sticky-unkeyed, no-permits, unbatched-permits, seq-from-zero,
 //! no-signature-check, no-tls-verify, mtls-no-reload, renew-late, keep-subscriptions,
 //! no-subscription-limit, retry-after-timeout, case-sensitive-headers, no-subscription-types,
-//! drop-silent-early, token-after-lookup, wrong-mode-code, hop-remaining-timeout.
+//! drop-silent-early, token-after-lookup, wrong-mode-code, hop-remaining-timeout, no-contracts,
+//! unversioned, no-version-headers, drain-keeps-contracts, tight-refusal.
 //!
 //! Without a violation it is the baseline the mutation test compares against: every check of the
 //! target's group keeps the verdict it has without the violation.
@@ -99,6 +100,10 @@ struct State {
     jwks: Mutex<Option<Value>>,
     ops: Mutex<HashMap<String, Option<Value>>>,
     op_done: Notify,
+    /// The status of the latest refused `Register`, `CODE: message` (what `conformance.View` shows).
+    rejection: Mutex<Option<String>>,
+    /// The code of the refusal that ended the latest stream, until the next attempt reads it.
+    refused_with: Mutex<Option<tonic::Code>>,
 }
 
 fn client_files() -> Option<(String, String)> {
@@ -158,6 +163,8 @@ async fn main() {
         jwks: Mutex::new(None),
         ops: Mutex::new(HashMap::new()),
         op_done: Notify::new(),
+        rejection: Mutex::new(None),
+        refused_with: Mutex::new(None),
     });
     if let Some(url) = var("CONFORMANCE_OAUTH2_TOKEN_URL") {
         let st = Arc::clone(&st);
@@ -170,6 +177,34 @@ async fn main() {
     let mut term =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
     term.recv().await;
+    drain(&st).await;
+}
+
+/// The graceful stop (protocol.md, Shutting down): an empty `Register` to every hub, which carries
+/// no contract (with `drain-keeps-contracts` it carries them all), then a moment for the hubs to
+/// read it.
+async fn drain(st: &State) {
+    for c in &st.conns {
+        let Some(out) = c.out.lock().unwrap().clone() else {
+            continue;
+        };
+        let (commands, queries) = all_types();
+        let contracts = if violation("drain-keeps-contracts") {
+            contracts_of(&commands, &queries)
+        } else {
+            Vec::new()
+        };
+        let _ = out
+            .send(wire::client(client_message::Message::Register(Register {
+                service_name: st.service.clone(),
+                instance_id: st.instance.clone(),
+                contracts,
+                initial_permits: st.capacity,
+                ..Register::default()
+            })))
+            .await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
 /// Fetches a token (OAuth2 client credentials) and renews it at 80 % of its lifetime (120 %, too
@@ -346,8 +381,15 @@ async fn run_conn(st: Arc<State>, i: usize) {
             backoff = Duration::from_millis(500);
         }
         attempt += 1;
-        let wait = if violation("no-backoff") {
+        // A refused Register waits at least 1 s (protocol.md, Refusals): with `tight-refusal` not
+        // after FAILED_PRECONDITION, a refusal of a contract (contracts.md, Refusals).
+        let refused = st.refused_with.lock().unwrap().take();
+        let wait = if violation("no-backoff")
+            || (violation("tight-refusal") && refused == Some(tonic::Code::FailedPrecondition))
+        {
             Duration::from_millis(50)
+        } else if refused.is_some() {
+            backoff.max(Duration::from_secs(1))
         } else {
             backoff
         };
@@ -357,8 +399,16 @@ async fn run_conn(st: Arc<State>, i: usize) {
 }
 
 /// The handlers it serves, by kind (for the answers to a request in another mode).
-const COMMANDS: [&str; 8] = [
-    "Echo", "Sleep", "Emit", "Guarded", "Send", "Fail", "Strict", "Relay",
+const COMMANDS: [&str; 9] = [
+    "Echo",
+    "Sleep",
+    "Emit",
+    "Guarded",
+    "Send",
+    "Fail",
+    "Strict",
+    "Relay",
+    "Versioned",
 ];
 const UNARY_QUERIES: [&str; 4] = ["EchoQuery", "SleepQuery", "View", "Outcome"];
 const STREAMING_QUERIES: [&str; 1] = ["Stream"];
@@ -427,6 +477,34 @@ fn all_types() -> (Vec<String>, Vec<String>) {
     )
 }
 
+/// The contracts of the types it registers (`contract/*.json`, as the runner's own peer declares
+/// them): none with `no-contracts`; `conformance.Versioned` at (1, 1) with `unversioned`.
+fn contracts_of(
+    commands: &[String],
+    queries: &[String],
+) -> Vec<snodra_conformance::proto::MessageContract> {
+    if violation("no-contracts") {
+        return Vec::new();
+    }
+    // Consistent with its Register: no flag without `Register.subscription_query_types`.
+    let subscriptions = if violation("no-subscription-types") {
+        Vec::new()
+    } else {
+        vec!["conformance.Watch".to_string()]
+    };
+    let mut out = snodra_conformance::contracts::for_types(commands, queries, &[], &subscriptions);
+    if violation("unversioned") {
+        for c in out
+            .iter_mut()
+            .filter(|c| c.r#type == "conformance.Versioned")
+        {
+            c.payload_version = 1;
+            c.response_version = 1;
+        }
+    }
+    out
+}
+
 /// One stream to hub `i`; whether it reached the ack.
 async fn one_stream(st: &Arc<State>, i: usize, attempt: u32) -> bool {
     let conn = Arc::clone(&st.conns[i]);
@@ -449,6 +527,7 @@ async fn one_stream(st: &Arc<State>, i: usize, attempt: u32) -> bool {
     let register = Register {
         service_name: st.service.clone(),
         instance_id: st.instance.clone(),
+        contracts: contracts_of(&commands, &queries),
         command_types: commands,
         query_types: queries,
         // Its one subscription type (none with `no-subscription-types`).
@@ -566,7 +645,18 @@ async fn one_stream(st: &Arc<State>, i: usize, attempt: u32) -> bool {
                 }
             }
             msg = inbound.message() => {
-                let Ok(Some(msg)) = msg else { break };
+                let msg = match msg {
+                    Ok(Some(msg)) => msg,
+                    Ok(None) => break,
+                    Err(status) => {
+                        if !reached {
+                            *st.rejection.lock().unwrap() =
+                                Some(format!("{:?}: {}", status.code(), status.message()));
+                            *st.refused_with.lock().unwrap() = Some(status.code());
+                        }
+                        break;
+                    }
+                };
                 use server_message::Message as S;
                 match msg.message.clone() {
                     Some(S::RegisterAck(ack)) => {
@@ -880,7 +970,7 @@ async fn unary(st: &Arc<State>, r: &Request, p: &Value) -> client_message::Messa
             reply_ok(
                 id,
                 &json!({ "service": st.service, "instanceId": st.instance, "hubIds": hubs,
-                         "lastRejection": null, "subscriptionsServed": st.subs.lock().unwrap().len(),
+                         "lastRejection": st.rejection.lock().unwrap().clone(), "subscriptionsServed": st.subs.lock().unwrap().len(),
                          "retry": st.retry.is_some() }),
             )
         }
@@ -928,6 +1018,10 @@ async fn unary(st: &Arc<State>, r: &Request, p: &Value) -> client_message::Messa
             }
             reply_ok(id, &json!({}))
         }
+        "Versioned" => reply_ok(
+            id,
+            &json!({ "instanceId": st.instance, "headers": r.headers }),
+        ),
         "Guarded" => guarded(st, r, p).await,
         "Relay" => relay(st, r, p).await,
         "Fail" => client_message::Message::Reply(Reply {
@@ -1082,11 +1176,18 @@ async fn send(st: &Arc<State>, spec: &Value) -> Value {
 /// One `conformance.Send` as above, without its elapsed time.
 async fn send_once(st: &Arc<State>, spec: &Value) -> Value {
     let started = Instant::now();
-    let type_name = match spec["target"].as_str() {
-        Some("probe-query") => "conformance.runner.ProbeQuery",
-        _ => "conformance.runner.Probe",
+    let (type_name, mode) = match (spec["op"].as_str(), spec["target"].as_str()) {
+        (Some("scatter"), _) => ("conformance.runner.ProbeQuery", RequestMode::ScatterGather),
+        (Some("stream"), _) => ("conformance.runner.ProbeStream", RequestMode::Streaming),
+        (Some("subscribe"), _) => ("conformance.runner.ProbeWatch", RequestMode::Subscription),
+        (_, Some("probe-query")) => ("conformance.runner.ProbeQuery", RequestMode::Unary),
+        (_, Some("versioned")) => ("conformance.Versioned", RequestMode::Unary),
+        _ => ("conformance.runner.Probe", RequestMode::Unary),
     };
-    let kind = if type_name.ends_with("Query") {
+    let kind = if type_name.ends_with("Query")
+        || type_name.ends_with("Stream")
+        || type_name.ends_with("Watch")
+    {
         RequestKind::Query
     } else {
         RequestKind::Command
@@ -1094,12 +1195,14 @@ async fn send_once(st: &Arc<State>, spec: &Value) -> Value {
     let chosen = spec["timeoutMs"].as_u64();
     // The library's own headers are refused before sending, names compared ignoring case (only
     // exactly as listed with `case-sensitive-headers`).
-    const RESERVED: [&str; 5] = [
+    const RESERVED: [&str; 7] = [
         "authorization",
         "traceparent",
         "tracestate",
         "correlationId",
         "correlation-id",
+        "snodra-schema-version",
+        "snodra-response-schema-version",
     ];
     let headers: HashMap<String, String> = spec["headers"]
         .as_object()
@@ -1141,7 +1244,9 @@ async fn send_once(st: &Arc<State>, spec: &Value) -> Value {
         let mut outcome = Value::Null;
         for (hop, i) in hops.iter().copied().enumerate() {
             let mut r = wire::request(&id, kind, type_name, &spec["payload"]);
+            r.mode = mode as i32;
             r.headers = headers.clone();
+            add_versions(&mut r);
             r.routing_key = key.unwrap_or_default().into();
             let left = budget.saturating_sub(started.elapsed());
             r.timeout_ms = if st.retry.is_some() {
@@ -1198,6 +1303,24 @@ async fn send_once(st: &Arc<State>, spec: &Value) -> Value {
         tokio::time::sleep(Duration::from_millis(backoff)).await;
     }
     last
+}
+
+/// The two version headers (contracts.md, Request headers): the target's versions, explicit also
+/// for version 1. `conformance.Versioned` is at payload 2 and response 3. None with
+/// `no-version-headers`.
+fn add_versions(r: &mut Request) {
+    if violation("no-version-headers") {
+        return;
+    }
+    let (payload, response) = if r.r#type == "conformance.Versioned" {
+        ("2", "3")
+    } else {
+        ("1", "1")
+    };
+    r.headers
+        .insert("snodra-schema-version".into(), payload.into());
+    r.headers
+        .insert("snodra-response-schema-version".into(), response.into());
 }
 
 /// The hubs a request tries after a NO_HANDLER, `first` first: by rendezvous score for a key,
@@ -1282,6 +1405,7 @@ async fn relay(st: &Arc<State>, r: &Request, p: &Value) -> client_message::Messa
         .cloned()
         .unwrap_or_else(|| r.id.clone());
     nested.headers.insert("correlationId".into(), correlation);
+    add_versions(&mut nested);
     for h in ["authorization", "traceparent"] {
         if let Some(v) = r.headers.get(h) {
             nested.headers.insert(h.into(), v.clone());

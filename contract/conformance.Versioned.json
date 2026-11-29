@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "conformance.Versioned.json",
+  "title": "conformance.Versioned",
+  "description": "A command the service declares at payload version 2 and response version 3: its request type is at version 2 and its reply type, a message type of its own, at version 3. It is the only type of the service that is not at version 1. The runner checks that its contract carries those versions and that the library's requests to it carry them as headers (conformance.Send, target versioned).",
+  "x-snodra": {
+    "conformanceVersion": 2,
+    "kind": "command",
+    "mode": "unary",
+    "servedBy": "service",
+    "registeredIn": "command_types",
+    "payloadVersion": 2,
+    "responseVersion": 3
+  },
+  "$defs": {
+    "payload": {
+      "description": "any JSON value"
+    },
+    "answer": {
+      "type": "object",
+      "required": [
+        "instanceId",
+        "headers"
+      ],
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "description": "the instance that handled it (CONFORMANCE_INSTANCE_ID)"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "every Request.headers entry the handler saw"
+        }
+      }
+    }
+  }
+}

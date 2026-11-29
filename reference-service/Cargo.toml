@@ -15,7 +15,7 @@ path = "src/main.rs"
 # snodra-messaging from crates.io, at the release the runner tests (0.7.1 at least: it sends the
 # caller's full timeout on every hop): the reference service is also the example for library authors,
 # so it takes the artifact a stranger would.
-snodra-messaging = "0.8.0"
+snodra-messaging = "0.12.0"
 tokio = { version = "1.54.1", features = ["full"] }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

@@ -3009,9 +3009,9 @@ dependencies = [
 
 [[package]]
 name = "snodra-messaging"
-version = "0.8.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "873b6c3c12633bea5d72550897fdcda5b970a5a0a81abc7a54a24067b5ef3422"
+checksum = "5d5a45dee532b40277ef28416ba4d1bc60f49809c1bf08125e4ff397339bcab9"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3026,6 +3026,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "snodra-messaging-macros",
  "thiserror",
  "tokio",
  "tokio-stream",
@@ -3036,6 +3037,17 @@ dependencies = [
  "tracing",
  "uuid",
  "x509-parser",
+]
+
+[[package]]
+name = "snodra-messaging-macros"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3410951c41baaf5222cd23acc6c048cd4b422857756eb749d93203733a299ca8"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3165,7 +3177,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
