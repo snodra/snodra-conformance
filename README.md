@@ -39,7 +39,9 @@ conformance contract — connects it to a real Snodra Server and to fake hubs of
   hub with a routing key, shared query types, scatter-gather, the topology of two real hubs, and the
   server's schema catalogue (`Catalog.List`) showing the service's contracts. The hub's image needs
   its catalogue on (the default) and the runner's own instances declare their contracts, so the hub is
-  `snodra-server` 0.7 or later.
+  `snodra-server` 0.7 or later. A runner before v0.5.0 declares no contracts, and a service on a library release that
+  declares none is refused by the hub: the hub then needs `SNODRA_SERVER_CATALOG=off`, and level 1 at contract version 2
+  (runner v0.6.0 or later) is not reachable.
 - **Mutation matrix**: deliberately broken services (the reference service broken at its contract
   boundary, and `violator/`, a client that breaks one protocol rule at a time) each make the check that
   proves the broken rule fail, and leave the other checks of its group with their usual verdict
