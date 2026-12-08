@@ -65,9 +65,10 @@ saga across the languages on shared PostgreSQL and MongoDB, prove the dispatch l
 them, fire a deadline scheduled by one in the other, and deliver a command-failure notice in the other
 language locally. Its level-2 subset (`--stores-level 2`, Go, Python and TypeScript) proves the same
 shared brokers and stores with a level-2 library in the mix: the three languages read one Kafka
-consumer group, one RabbitMQ Streams consumer name and the same shared databases. Both profiles build
-`main` of the Go, Kotlin, Python and TypeScript libraries until their next release, because the services
-and probes declare the shared schemas the hub with its catalogue on needs; `GO_SRC`, `KOTLIN_SRC`,
+consumer group, one RabbitMQ Streams consumer name and the same shared databases. Each profile builds
+`main` of the libraries it runs until their next release — Go, Kotlin and Python for the routing matrix,
+Go and Python for the stores profile, plus TypeScript in its level-2 subset — because the services and
+probes declare the shared schemas the hub with its catalogue on needs; `GO_SRC`, `KOTLIN_SRC`,
 `PYTHON_SRC` and `TS_SRC` run a local checkout instead. See
 [interop/README.md](interop/README.md) for the command, the scenarios and the exact assertions.
 

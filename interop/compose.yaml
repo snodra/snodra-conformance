@@ -239,8 +239,9 @@ services:
       retries: 60
       start_period: 20s
 
-  # The one super stream, two partitions, created through the stream protocol by the same client
-  # the RabbitMQ add-on uses.
+  # The one super stream and its dead-letter stream, two partitions at level 4 (the level-2 subset's
+  # init in compose.level2.yaml creates INTEROP_PARTITIONS, one per language), created through the
+  # stream protocol by the same client the RabbitMQ add-on uses.
   rabbitmq-init:
     <<: *store
     build: *store-python-build
