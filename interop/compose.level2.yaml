@@ -1,0 +1,55 @@
+# The stores profile's level-2 subset (`interop/run.sh --profile stores --stores-level 2`): it adds
+# the TypeScript probe and replaces the Python RabbitMQ topology init with the TypeScript image's
+# one-shot topology mode. The subset runs one partition per language (three), so every language owns
+# one and consumes what the others publish; `run.sh` selects this file and sets INTEROP_PARTITIONS.
+# The level-4 run (Go and Python) keeps compose.yaml's Python init and two partitions.
+services:
+  rabbitmq-init:
+    build:
+      context: images/store-typescript
+      # snodra-messaging-ts's main carries examples/store-interop declaring the shared schemas of
+      # interop/stores/schemas. TS_REF overrides the ref; TS_SRC names a local checkout.
+      additional_contexts:
+        tssrc: ${TS_SRC:-https://github.com/snodra/snodra-messaging-ts.git#${TS_REF:-main}}
+    entrypoint: ["node", "dist/main.js"]
+    environment:
+      INTEROP_TOPOLOGY: "1"
+      INTEROP_PARTITIONS: ${INTEROP_PARTITIONS:-3}
+
+  store-typescript:
+    profiles: ["stores"]
+    restart: "no"
+    stop_grace_period: 60s
+    build:
+      context: images/store-typescript
+      additional_contexts:
+        tssrc: ${TS_SRC:-https://github.com/snodra/snodra-messaging-ts.git#${TS_REF:-main}}
+    depends_on:
+      hub:
+        condition: service_started
+      kafka-init:
+        condition: service_completed_successfully
+      rabbitmq-init:
+        condition: service_completed_successfully
+      mongo-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    environment:
+      INTEROP_RUN: ${INTEROP_RUN:-}
+      INTEROP_LANGUAGE: typescript
+      INTEROP_HUB: hub:7000
+      INTEROP_FAMILIES: kafka,rabbitmq,postgres,mysql,mongo
+      INTEROP_KAFKA_BOOTSTRAP: kafka:9092
+      INTEROP_RABBITMQ_HOST: rabbitmq
+      INTEROP_RABBITMQ_PORT: "5552"
+      INTEROP_RABBITMQ_USERNAME: guest
+      INTEROP_RABBITMQ_PASSWORD: guest
+      INTEROP_POSTGRES_URL: postgresql://snodra:snodra@postgres:5432/snodra_interop_${INTEROP_RUN}
+      INTEROP_MYSQL_URL: mysql://snodra:snodra@mysql:3306/snodra_interop_${INTEROP_RUN}
+      INTEROP_MONGO_URI: mongodb://mongo:27017/?replicaSet=rs0
+      INTEROP_MONGO_DATABASE: snodra_interop_${INTEROP_RUN}

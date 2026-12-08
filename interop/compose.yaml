@@ -1,7 +1,8 @@
 # One real hub and one conformance service per language, all as service `conformance-interop`
 # (instance id = the language). The `stores` profile adds the brokers, the databases and one
-# store-interop probe process per language, on service `store-interop`. Run through run.sh.
-# The project name comes from run.sh (-p), unique per run.
+# store-interop probe process per language, on service `store-interop`. The level-2 subset adds
+# compose.level2.yaml, which brings the TypeScript probe and its RabbitMQ topology init. Run
+# through run.sh. The project name comes from run.sh (-p), unique per run.
 
 x-service: &service
   depends_on:
@@ -203,7 +204,8 @@ services:
       retries: 60
       start_period: 10s
 
-  # The four Kafka families' topics, two partitions each: one partition per language.
+  # The four Kafka families' topics, one partition per language of the run (INTEROP_PARTITIONS:
+  # two for the level-4 run, three for the level-2 subset).
   kafka-init:
     <<: *store
     image: apache/kafka@sha256:76af3d0116abbb33b4cd964af410d4921c33d1f663e7a95d5453a9c35a84869b
@@ -212,13 +214,14 @@ services:
         condition: service_healthy
     environment:
       INTEROP_RUN: ${INTEROP_RUN:-}
+      INTEROP_PARTITIONS: ${INTEROP_PARTITIONS:-2}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         set -eu
         for family in kafka postgres mysql mongo; do
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
-            --topic "snodra.interop.${INTEROP_RUN}.$$family" --partitions 2 --replication-factor 1
+            --topic "snodra.interop.${INTEROP_RUN}.$$family" --partitions "$${INTEROP_PARTITIONS:-2}" --replication-factor 1
         done
 
   # RabbitMQ with the stream plugin and the single management plugin the diagnostics need. The

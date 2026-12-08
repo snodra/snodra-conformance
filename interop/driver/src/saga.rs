@@ -88,18 +88,31 @@ pub async fn run(
     keys: &BTreeMap<String, String>,
     languages: &[String],
     run: &str,
+    partitions: usize,
 ) -> Res<Vec<String>> {
     let mut lines = Vec::new();
 
-    let line = continuation(peer, keys, languages, run, "postgres", "go", "python").await?;
+    let line = continuation(
+        peer, keys, languages, run, partitions, "postgres", "go", "python",
+    )
+    .await?;
     lines.push(line);
-    let line = continuation(peer, keys, languages, run, "mongo", "python", "go").await?;
+    let line = continuation(
+        peer, keys, languages, run, partitions, "mongo", "python", "go",
+    )
+    .await?;
     lines.push(line);
-    let line = dispatch_lease(peer, keys, languages, run, "postgres", "go", "python").await?;
+    let line = dispatch_lease(
+        peer, keys, languages, run, partitions, "postgres", "go", "python",
+    )
+    .await?;
     lines.push(line);
-    let line = deadline(peer, keys, languages, run, "mongo", "go").await?;
+    let line = deadline(peer, keys, languages, run, partitions, "mongo", "go").await?;
     lines.push(line);
-    let line = command_failed(peer, keys, languages, run, "postgres", "go", "python").await?;
+    let line = command_failed(
+        peer, keys, languages, run, partitions, "postgres", "go", "python",
+    )
+    .await?;
     lines.push(line);
 
     Ok(lines)
@@ -107,17 +120,19 @@ pub async fn run(
 
 /// A saga started on `starter`'s partition is continued by `continuer`'s instance: the state both
 /// languages share records who started and who advanced it.
+#[allow(clippy::too_many_arguments)] // the scenario's inputs, all named at the call site
 async fn continuation(
     peer: &Peer,
     keys: &BTreeMap<String, String>,
     languages: &[String],
     run: &str,
+    partitions: usize,
     family: &str,
     starter: &str,
     continuer: &str,
 ) -> Res<String> {
     let (order, saga) = start_and_advance(
-        peer, keys, languages, run, family, starter, continuer, "continue", "continue",
+        peer, keys, languages, run, partitions, family, starter, continuer, "continue", "continue",
     )
     .await?;
     let state = saga
@@ -148,17 +163,19 @@ async fn continuation(
 
 /// A slow command holds the dispatch lease: the other language's probe can not take it while the
 /// relay works, and can after the entry was sent.
+#[allow(clippy::too_many_arguments)] // the scenario's inputs, all named at the call site
 async fn dispatch_lease(
     peer: &Peer,
     keys: &BTreeMap<String, String>,
     languages: &[String],
     run: &str,
+    partitions: usize,
     family: &str,
     starter: &str,
     recorder: &str,
 ) -> Res<String> {
     let (order, saga) = start_and_advance(
-        peer, keys, languages, run, family, starter, recorder, "lease", "lease",
+        peer, keys, languages, run, partitions, family, starter, recorder, "lease", "lease",
     )
     .await?;
     let saga_id = saga
@@ -280,6 +297,7 @@ async fn deadline(
     keys: &BTreeMap<String, String>,
     languages: &[String],
     run: &str,
+    partitions: usize,
     family: &str,
     first: &str,
 ) -> Res<String> {
@@ -290,11 +308,12 @@ async fn deadline(
         // phases one side of the period belongs to the other language.
         let starter = first;
         let delay_ms = 1100 + i64::from(attempt) * 50;
-        let owners = stores::ready(peer, keys, languages, family, run).await?;
+        let owners = stores::ready(peer, keys, languages, family, run, partitions).await?;
         let (start_partition, _) = partition_owned(&owners, starter)?;
         let start_key = stores::key_on_partition(
             family,
             run,
+            partitions,
             &start_partition,
             &format!("saga-deadline-{starter}-{attempt}"),
         )?;
@@ -369,11 +388,13 @@ async fn deadline(
 /// A command recorded by `recorder` fails permanently; the scenario retries fresh sagas until the
 /// notice is delivered by the other language, locally, and asserts the notice's fields and the
 /// absence of an event-store delivery.
+#[allow(clippy::too_many_arguments)] // the scenario's inputs, all named at the call site
 async fn command_failed(
     peer: &Peer,
     keys: &BTreeMap<String, String>,
     languages: &[String],
     run: &str,
+    partitions: usize,
     family: &str,
     starter: &str,
     recorder: &str,
@@ -385,6 +406,7 @@ async fn command_failed(
             keys,
             languages,
             run,
+            partitions,
             family,
             starter,
             recorder,
@@ -472,6 +494,7 @@ async fn start_and_advance(
     keys: &BTreeMap<String, String>,
     languages: &[String],
     run: &str,
+    partitions: usize,
     family: &str,
     starter: &str,
     advancer: &str,
@@ -480,18 +503,20 @@ async fn start_and_advance(
 ) -> Res<(String, SagaStateReply)> {
     let mut last = String::from("no events");
     for attempt in 0..3 {
-        let owners = stores::ready(peer, keys, languages, family, run).await?;
+        let owners = stores::ready(peer, keys, languages, family, run, partitions).await?;
         let (start_partition, _) = partition_owned(&owners, starter)?;
         let (advance_partition, _) = partition_owned(&owners, advancer)?;
         let start_key = stores::key_on_partition(
             family,
             run,
+            partitions,
             &start_partition,
             &format!("saga-start-{starter}-{salt}-{attempt}"),
         )?;
         let advance_key = stores::key_on_partition(
             family,
             run,
+            partitions,
             &advance_partition,
             &format!("saga-advance-{advancer}-{salt}-{attempt}"),
         )?;

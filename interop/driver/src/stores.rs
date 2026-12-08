@@ -12,6 +12,13 @@
 //! 4. a processed-event marker written by one language skips the duplicate delivered to the other
 //!    on each of those three stores.
 //!
+//! `--stores-level 4` (the default) runs all of them and then the hub's control plane and the
+//! cross-language sagas over Go and Python. `--stores-level 2` runs scenarios 1 to 4 over the
+//! languages that claim level 2 (`go,python,typescript`): the level-3 control scenarios and the
+//! level-4 saga scenarios are skipped, because a level-2 library has no processor control, no dead
+//! letters and no sagas. Every family gets one partition per language, so each language owns one
+//! and consumes what the others publish.
+//!
 //! Names carry the run token: the sources are `snodra.interop.<run>.<family>` and the shared
 //! databases are `snodra_interop_<run>`. The harness's compose file creates them; `run.sh`
 //! removes everything it started.
@@ -36,10 +43,11 @@ const SERVICE: &str = "store-interop";
 const FAMILIES: [&str; 5] = ["kafka", "rabbitmq", "postgres", "mysql", "mongo"];
 /// The families whose message store both languages share.
 const SHARED: [&str; 3] = ["postgres", "mysql", "mongo"];
-/// The partitions of every topic and super stream: one per language.
-const PARTITIONS: usize = 2;
-/// The languages the profile supports.
-const LANGUAGES: [&str; 2] = ["go", "python"];
+/// The languages the level-4 profile supports: the ones with the level-3 control and level-4 saga
+/// commands.
+const LEVEL4_LANGUAGES: [&str; 2] = ["go", "python"];
+/// The languages the level-2 subset supports: one probe per language, one partition each.
+const LEVEL2_LANGUAGES: [&str; 3] = ["go", "python", "typescript"];
 /// The event type the probes publish.
 const EVENT_TYPE: &str = "orders.OrderPlaced";
 /// The level-3 control scenarios after the eight level-2 ones: status, hub pause, a pause each
@@ -51,6 +59,15 @@ const L3_SCENARIOS: usize = 13;
 /// lease, the deadline and the local command-failure notice.
 const SAGA_SCENARIOS: usize = 5;
 
+/// The languages a run of `level` proves, in the order the summary names them.
+fn languages_for(level: u8) -> &'static [&'static str] {
+    if level == 2 {
+        &LEVEL2_LANGUAGES
+    } else {
+        &LEVEL4_LANGUAGES
+    }
+}
+
 #[derive(ClapArgs)]
 pub struct StoresArgs {
     /// The hub's address (host:port)
@@ -59,12 +76,17 @@ pub struct StoresArgs {
     /// The hub's dashboard API (host:port); the harness passes the HTTP port it published
     #[arg(long)]
     hub_api: String,
-    /// The languages that must be registered, comma-separated (`go,python`)
+    /// The languages that must be registered, comma-separated (`go,python`, or
+    /// `go,python,typescript` at level 2)
     #[arg(long, value_delimiter = ',')]
     languages: Vec<String>,
     /// The run token the harness generated; every source and database name carries it
     #[arg(long)]
     run: String,
+    /// The feature level the run proves: 2 (the level-2 subset, three languages) or 4 (every
+    /// scenario, Go and Python)
+    #[arg(long, default_value_t = 4)]
+    stores_level: u8,
     /// Accepted because the harness passes it to both profiles; every scenario of the stores
     /// profile is required, so it changes nothing
     #[arg(long)]
@@ -222,15 +244,21 @@ fn processor_name(family: &str) -> String {
 pub(crate) fn key_on_partition(
     family: &str,
     run: &str,
+    partitions: usize,
     partition: &str,
     salt: &str,
 ) -> Res<String> {
     let want = partition
         .parse::<usize>()
         .map_err(|_| format!("partition {partition:?} is not a number"))?;
+    if want >= partitions {
+        return Err(format!(
+            "partition {partition} is not one of the run's {partitions} partitions"
+        ));
+    }
     for n in 0..100_000 {
         let key = format!("interop-{run}-{salt}-{n}");
-        if partition_of(family, &key, PARTITIONS) == want {
+        if partition_of(family, &key, partitions) == want {
             return Ok(key);
         }
     }
@@ -262,17 +290,26 @@ fn expected_event_store(family: &str) -> &'static str {
 }
 
 pub async fn run(args: &StoresArgs) -> Res<()> {
+    if args.stores_level != 2 && args.stores_level != 4 {
+        return Err(format!(
+            "--stores-level {} is not a level the stores profile proves (2 or 4)",
+            args.stores_level
+        ));
+    }
+    let supported = languages_for(args.stores_level);
     let mut languages = args.languages.clone();
     languages.sort();
     languages.dedup();
-    if languages.iter().map(String::as_str).collect::<Vec<_>>() != LANGUAGES.to_vec() {
+    if languages.iter().map(String::as_str).collect::<Vec<_>>() != supported.to_vec() {
         return Err(format!(
-            "the stores profile runs {} ; the other languages' store-interop services are a follow-up \
-             (got {:?})",
-            LANGUAGES.join(" and "),
+            "the stores profile at level {} runs {}; the other languages' store-interop services are \
+             a follow-up (got {:?})",
+            args.stores_level,
+            supported.join(", "),
             args.languages
         ));
     }
+    let partitions = languages.len();
     if args.run.is_empty()
         || !args
             .run
@@ -327,8 +364,8 @@ pub async fn run(args: &StoresArgs) -> Res<()> {
     let mut scenarios = 0usize;
 
     for family in FAMILIES {
-        let owners = ready(&peer, &keys, &languages, family, &args.run).await?;
-        outbox_scenario(&peer, &keys, &languages, family, &args.run).await?;
+        let owners = ready(&peer, &keys, &languages, family, &args.run, partitions).await?;
+        outbox_scenario(&peer, &keys, &languages, family, &args.run, partitions).await?;
         println!(
             "ok   {family}: the outbox from each language is consumed by the other through {}",
             if family == "rabbitmq" {
@@ -341,13 +378,48 @@ pub async fn run(args: &StoresArgs) -> Res<()> {
         );
         scenarios += 1;
         if is_shared(family) {
-            let (first, second) =
-                marker_scenario(&peer, &keys, &languages, family, &args.run, &owners).await?;
+            let (first, second) = marker_scenario(
+                &peer, &keys, &languages, family, &args.run, partitions, &owners,
+            )
+            .await?;
             println!(
                 "ok   {family}: a marker written by {first} skipped {second}'s duplicate delivery"
             );
             scenarios += 1;
         }
+    }
+
+    if args.stores_level < 3 {
+        // A level-2 library has no processor status, no control plane, no dead letters and no
+        // sagas: the level-3 and level-4 scenarios are skipped, and the run proves the eight
+        // level-2 ones above.
+        println!(
+            "ok   names: sources {} (run {}), one database {} for {}",
+            FAMILIES
+                .iter()
+                .map(|family| source_name(&args.run, family))
+                .collect::<Vec<_>>()
+                .join(", "),
+            args.run,
+            database_name(&args.run),
+            SHARED.join(", ")
+        );
+        let expected = FAMILIES.len() + SHARED.len();
+        if scenarios != expected {
+            return Err(format!(
+                "{} of {expected} level-2 scenarios ran; the stores profile requires every one",
+                scenarios
+            ));
+        }
+        println!(
+            "stores: level 2, {} languages, {} scenarios passed across {}, run {}",
+            languages.len(),
+            scenarios,
+            FAMILIES.join(","),
+            args.run
+        );
+        let _ = args.strict;
+        return Ok(());
     }
 
     // The hub's own control plane, driven through its dashboard API. Pause and resume reach
@@ -357,19 +429,19 @@ pub async fn run(args: &StoresArgs) -> Res<()> {
     println!("ok   status: {line}");
     scenarios += 1;
 
-    let line = pause_scenario(&api, &peer, &keys, &languages, &args.run).await?;
+    let line = pause_scenario(&api, &peer, &keys, &languages, &args.run, partitions).await?;
     println!("ok   pause: {line}");
     scenarios += 1;
 
     let line = cross_pause_scenario(
-        &api, &peer, &keys, &languages, &args.run, "mysql", "go", "python",
+        &api, &peer, &keys, &languages, &args.run, partitions, "mysql", "go", "python",
     )
     .await?;
     println!("ok   pause: {line}");
     scenarios += 1;
 
     let line = cross_pause_scenario(
-        &api, &peer, &keys, &languages, &args.run, "mongo", "python", "go",
+        &api, &peer, &keys, &languages, &args.run, partitions, "mongo", "python", "go",
     )
     .await?;
     println!("ok   pause: {line}");
@@ -388,18 +460,18 @@ pub async fn run(args: &StoresArgs) -> Res<()> {
         ("mongo", "python", "python", "python"),
     ] {
         let line = dead_letter_scenario(
-            &api, &peer, &keys, &languages, family, park, retry, &args.run, tag,
+            &api, &peer, &keys, &languages, family, park, retry, &args.run, partitions, tag,
         )
         .await?;
         println!("ok   dead letter: {line}");
         scenarios += 1;
     }
 
-    let line = retry_all_scenario(&api, &peer, &keys, &languages, &args.run).await?;
+    let line = retry_all_scenario(&api, &peer, &keys, &languages, &args.run, partitions).await?;
     println!("ok   dead letter: {line}");
     scenarios += 1;
 
-    let line = dlt_scenario(&api, &peer, &keys, &languages, &args.run).await?;
+    let line = dlt_scenario(&api, &peer, &keys, &languages, &args.run, partitions).await?;
     println!("ok   dead letter: {line}");
     scenarios += 1;
 
@@ -407,7 +479,7 @@ pub async fn run(args: &StoresArgs) -> Res<()> {
     println!("ok   reset: {line}");
     scenarios += 1;
 
-    for line in crate::saga::run(&peer, &keys, &languages, &args.run).await? {
+    for line in crate::saga::run(&peer, &keys, &languages, &args.run, partitions).await? {
         println!("ok   saga: {line}");
         scenarios += 1;
     }
@@ -431,7 +503,7 @@ pub async fn run(args: &StoresArgs) -> Res<()> {
         ));
     }
     println!(
-        "stores: {} languages, {} scenarios passed across {}, run {}",
+        "stores: level 4, {} languages, {} scenarios passed across {}, run {}",
         languages.len(),
         scenarios,
         FAMILIES.join(","),
@@ -687,22 +759,23 @@ async fn publish_raw(
     Ok(reply.published)
 }
 
-/// Two keys that land on the two partitions, by the family's own rule (murmur2 for Kafka,
-/// murmur3 with the stream seed for RabbitMQ).
-fn partition_keys(family: &str, run: &str) -> [String; PARTITIONS] {
-    let mut found: [Option<String>; PARTITIONS] = [None, None];
+/// One key per partition, by the family's own rule (murmur2 for Kafka, murmur3 with the stream
+/// seed for RabbitMQ).
+fn partition_keys(family: &str, run: &str, partitions: usize) -> Vec<String> {
+    let mut found: Vec<Option<String>> = vec![None; partitions];
     for n in 0..10_000 {
         if found.iter().all(Option::is_some) {
             break;
         }
         let key = format!("interop-{run}-{n}");
-        let partition = partition_of(family, &key, PARTITIONS);
+        let partition = partition_of(family, &key, partitions);
         found[partition].get_or_insert(key);
     }
-    [
-        found[0].clone().expect("a key for partition 0"),
-        found[1].clone().expect("a key for partition 1"),
-    ]
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(partition, key)| key.unwrap_or_else(|| panic!("a key for partition {partition}")))
+        .collect()
 }
 
 fn partition_of(family: &str, key: &str, partitions: usize) -> usize {
@@ -714,22 +787,22 @@ fn partition_of(family: &str, key: &str, partitions: usize) -> usize {
     }
 }
 
-/// Wait until the two languages own one partition each, and return the owner of every segment.
+/// Wait until every language owns one partition and return the owner of every segment.
 pub(crate) async fn ready(
     peer: &Peer,
     keys: &BTreeMap<String, String>,
     languages: &[String],
     family: &str,
     run: &str,
+    partitions: usize,
 ) -> Res<BTreeMap<String, Owner>> {
-    let partitions = partition_keys(family, run);
+    let event_keys = partition_keys(family, run, partitions);
     let publisher = instance(&languages[0], family);
     let mut last = String::from("no probe event was delivered");
     for attempt in 0..30 {
-        let ids = [
-            format!("ready-{run}-{family}-{attempt}-0"),
-            format!("ready-{run}-{family}-{attempt}-1"),
-        ];
+        let ids: Vec<String> = (0..partitions)
+            .map(|partition| format!("ready-{run}-{family}-{attempt}-{partition}"))
+            .collect();
         publish_raw(
             peer,
             keys,
@@ -738,7 +811,7 @@ pub(crate) async fn ready(
             family,
             "probe",
             &ids,
-            &partitions,
+            &event_keys,
         )
         .await?;
         let until = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -759,7 +832,13 @@ pub(crate) async fn ready(
                 }
             }
             let instances: BTreeSet<&str> = owners.values().map(|o| o.instance.as_str()).collect();
-            if owners.contains_key("0") && owners.contains_key("1") && instances.len() == 2 {
+            let segments: BTreeSet<usize> = owners
+                .keys()
+                .filter_map(|segment| segment.parse::<usize>().ok())
+                .collect();
+            if segments == (0..partitions).collect::<BTreeSet<usize>>()
+                && instances.len() == languages.len()
+            {
                 return Ok(owners);
             }
             last = format!(
@@ -774,7 +853,8 @@ pub(crate) async fn ready(
         }
     }
     Err(format!(
-        "{family}: the two languages never split the partitions ({last})"
+        "{family}: the {} languages never took one partition each ({last})",
+        languages.len()
     ))
 }
 
@@ -786,12 +866,13 @@ async fn outbox_scenario(
     languages: &[String],
     family: &str,
     run: &str,
+    partitions: usize,
 ) -> Res<()> {
-    let partitions = partition_keys(family, run);
+    let event_keys = partition_keys(family, run, partitions);
     let mut by_publisher: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for language in languages {
         let instance = instance(language, family);
-        let ids = publish(peer, keys, &instance, run, family, language, &partitions).await?;
+        let ids = publish(peer, keys, &instance, run, family, language, &event_keys).await?;
         by_publisher.insert(language.clone(), ids);
     }
     let all_ids: Vec<String> = by_publisher.values().flatten().cloned().collect();
@@ -856,15 +937,15 @@ async fn outbox_scenario(
             }
         }
     }
-    let segments: BTreeSet<&str> = observed
+    let segments: BTreeSet<usize> = observed
         .iter()
         .flat_map(|s| s.deliveries.iter())
         .filter(|d| all_ids.contains(&d.id) && d.outcome == "handled")
-        .map(|d| d.segment.as_str())
+        .filter_map(|d| d.segment.parse::<usize>().ok())
         .collect();
-    if segments != BTreeSet::from(["0", "1"]) {
+    if segments != (0..partitions).collect::<BTreeSet<usize>>() {
         return Err(format!(
-            "{family}: the events were delivered on segments {segments:?}, not both partitions"
+            "{family}: the events were delivered on segments {segments:?}, not all {partitions} partitions"
         ));
     }
     if observed.iter().any(|s| s.outbox_pending != 0) {
@@ -886,9 +967,10 @@ async fn marker_scenario(
     languages: &[String],
     family: &str,
     run: &str,
+    partitions: usize,
     owners: &BTreeMap<String, Owner>,
 ) -> Res<(String, String)> {
-    let partitions = partition_keys(family, run);
+    let event_keys = partition_keys(family, run, partitions);
     let owner0 = owners
         .get("0")
         .expect("readiness names the owner of segment 0");
@@ -910,7 +992,7 @@ async fn marker_scenario(
         family,
         &owner0.language,
         std::slice::from_ref(&id),
-        std::slice::from_ref(&partitions[0]),
+        std::slice::from_ref(&event_keys[0]),
     )
     .await?;
     let until = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -948,7 +1030,7 @@ async fn marker_scenario(
         family,
         &owner1.language,
         std::slice::from_ref(&id),
-        std::slice::from_ref(&partitions[1]),
+        std::slice::from_ref(&event_keys[1]),
     )
     .await?;
     let until = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -1061,7 +1143,7 @@ async fn status_scenario(api: &Api, run: &str) -> Res<String> {
         if p.state != "RUNNING" {
             return Err(format!("{processor}: the hub's state is {:?}", p.state));
         }
-        for language in LANGUAGES {
+        for language in LEVEL4_LANGUAGES {
             let instance = instance(language, family);
             let report = p
                 .instance(&instance)
@@ -1092,6 +1174,7 @@ async fn pause_scenario(
     keys: &BTreeMap<String, String>,
     languages: &[String],
     run: &str,
+    partitions: usize,
 ) -> Res<String> {
     let family = "postgres";
     let processor = processor_name(family);
@@ -1111,7 +1194,7 @@ async fn pause_scenario(
     .await
     .map_err(|e| format!("after pause: {e}"))?;
 
-    let partitions = partition_keys(family, run);
+    let event_keys = partition_keys(family, run, partitions);
     let ids = [format!("pause-{run}-0"), format!("pause-{run}-1")];
     let publisher = instance(&languages[0], family);
     publish_raw(
@@ -1122,7 +1205,7 @@ async fn pause_scenario(
         family,
         "pause",
         &ids,
-        &partitions,
+        &event_keys,
     )
     .await?;
     assert_not_delivered(peer, keys, languages, family, &ids, Duration::from_secs(3))
@@ -1155,18 +1238,25 @@ async fn cross_pause_scenario(
     keys: &BTreeMap<String, String>,
     languages: &[String],
     run: &str,
+    partitions: usize,
     family: &str,
     writer: &str,
     observer: &str,
 ) -> Res<String> {
     let processor = processor_name(family);
-    let owners = ready(peer, keys, languages, family, run).await?;
+    let owners = ready(peer, keys, languages, family, run, partitions).await?;
     let (partition, owner) = owners
         .iter()
         .find(|(_, owner)| owner.language == observer)
         .map(|(partition, owner)| (partition.clone(), owner.clone()))
         .ok_or_else(|| format!("{family}: {observer} never owned a partition"))?;
-    let key = key_on_partition(family, run, &partition, &format!("cross-pause-{writer}"))?;
+    let key = key_on_partition(
+        family,
+        run,
+        partitions,
+        &partition,
+        &format!("cross-pause-{writer}"),
+    )?;
     let id = format!("cross-pause-{run}-{writer}");
 
     let reply = control_set(
@@ -1481,16 +1571,17 @@ async fn dead_letter_scenario(
     park: &str,
     retry: &str,
     run: &str,
+    partitions: usize,
     tag: &str,
 ) -> Res<String> {
     let processor = processor_name(family);
-    let owners = ready(peer, keys, languages, family, run).await?;
+    let owners = ready(peer, keys, languages, family, run, partitions).await?;
     let (partition, _) = owners
         .iter()
         .find(|(_, owner)| owner.language == park)
         .map(|(partition, owner)| (partition.clone(), owner.clone()))
         .ok_or_else(|| format!("{family}: {park} never owned a partition"))?;
-    let key = key_on_partition(family, run, &partition, tag)?;
+    let key = key_on_partition(family, run, partitions, &partition, tag)?;
     let id = format!("dl-{run}-{family}-{tag}");
     let reply = poison(
         peer,
@@ -1589,15 +1680,22 @@ async fn retry_all_scenario(
     keys: &BTreeMap<String, String>,
     languages: &[String],
     run: &str,
+    partitions: usize,
 ) -> Res<String> {
     let family = "mongo";
     let processor = processor_name(family);
-    let owners = ready(peer, keys, languages, family, run).await?;
+    let owners = ready(peer, keys, languages, family, run, partitions).await?;
     let mut ids = Vec::new();
-    let mut partitions: Vec<String> = owners.keys().cloned().collect();
-    partitions.sort();
-    for (index, partition) in partitions.iter().enumerate() {
-        let key = key_on_partition(family, run, partition, &format!("retry-all-{index}"))?;
+    let mut segments: Vec<String> = owners.keys().cloned().collect();
+    segments.sort();
+    for (index, partition) in segments.iter().enumerate() {
+        let key = key_on_partition(
+            family,
+            run,
+            partitions,
+            partition,
+            &format!("retry-all-{index}"),
+        )?;
         let id = format!("retry-all-{run}-{index}");
         let publisher = owners
             .get(partition)
@@ -1683,13 +1781,14 @@ async fn dlt_scenario(
     keys: &BTreeMap<String, String>,
     languages: &[String],
     run: &str,
+    partitions: usize,
 ) -> Res<String> {
     let family = "rabbitmq";
     let processor = processor_name(family);
     let owner = state(peer, keys, &instance(&languages[0], family), &[])
         .await?
         .instance;
-    let key = key_on_partition(family, run, "0", "dlt")?;
+    let key = key_on_partition(family, run, partitions, "0", "dlt")?;
     let id = format!("dlt-{run}");
     poison(peer, keys, &owner, family, run, &languages[0], &id, &key).await?;
 
@@ -2262,10 +2361,23 @@ mod tests {
     #[test]
     fn every_family_has_a_key_on_every_partition() {
         for family in FAMILIES {
-            let keys = partition_keys(family, "run42");
-            assert_eq!(partition_of(family, &keys[0], PARTITIONS), 0);
-            assert_eq!(partition_of(family, &keys[1], PARTITIONS), 1);
+            for partitions in [2, 3] {
+                let keys = partition_keys(family, "run42", partitions);
+                assert_eq!(keys.len(), partitions);
+                for (partition, key) in keys.iter().enumerate() {
+                    assert_eq!(partition_of(family, key, partitions), partition, "{key}");
+                }
+            }
         }
+    }
+
+    #[test]
+    fn each_level_names_the_languages_it_proves() {
+        assert_eq!(languages_for(2), ["go", "python", "typescript"]);
+        assert_eq!(languages_for(4), ["go", "python"]);
+        assert_eq!(languages_for(3), ["go", "python"]);
+        assert_eq!(languages_for(2).len(), 3);
+        assert_eq!(languages_for(4).len(), 2);
     }
 
     #[test]

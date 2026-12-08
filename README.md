@@ -57,15 +57,18 @@ Levels 2 to 4 are proved by the libraries' own event-store and message-store con
 conformance service per language for the routing matrix (every language declares the shared schemas of
 `contract/overrides/`, so each type is one live contract served by all four, and the driver shows the hub
 refusing a second schema at the same version), and a `stores` profile with one probe per language for the shared
-Kafka topic, RabbitMQ super stream, PostgreSQL, MySQL and MongoDB. The stores profile also drives the
-hub's dashboard HTTP API against the two services: pause and resume, a leased reset with its replay
-ranges and positions, dead-letter retry (including a letter one language parks and the other retries),
-`retry-all` and discard, and the event-store dead-letter mode. Its saga scenarios continue one saga
-across the languages on shared PostgreSQL and MongoDB, prove the dispatch lease exclusive across
-them, fire a deadline scheduled by one in the other, and deliver a command-failure notice in the
-other language locally. Both profiles build `main` of the Go, Kotlin and Python libraries until their next release, because
-the services and probes declare the shared schemas the hub with its catalogue on needs; `GO_SRC`, `KOTLIN_SRC` and
-`PYTHON_SRC` run a local checkout instead. See
+Kafka topic, RabbitMQ super stream, PostgreSQL, MySQL and MongoDB. Its level-4 run (Go and Python) also
+drives the hub's dashboard HTTP API against the two services: pause and resume, a leased reset with its
+replay ranges and positions, dead-letter retry (including a letter one language parks and the other
+retries), `retry-all` and discard, and the event-store dead-letter mode. Its saga scenarios continue one
+saga across the languages on shared PostgreSQL and MongoDB, prove the dispatch lease exclusive across
+them, fire a deadline scheduled by one in the other, and deliver a command-failure notice in the other
+language locally. Its level-2 subset (`--stores-level 2`, Go, Python and TypeScript) proves the same
+shared brokers and stores with a level-2 library in the mix: the three languages read one Kafka
+consumer group, one RabbitMQ Streams consumer name and the same shared databases. Both profiles build
+`main` of the Go, Kotlin, Python and TypeScript libraries until their next release, because the services
+and probes declare the shared schemas the hub with its catalogue on needs; `GO_SRC`, `KOTLIN_SRC`,
+`PYTHON_SRC` and `TS_SRC` run a local checkout instead. See
 [interop/README.md](interop/README.md) for the command, the scenarios and the exact assertions.
 
 ## Run it
