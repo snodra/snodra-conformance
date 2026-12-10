@@ -64,6 +64,14 @@ const L3_SCENARIOS: usize = 13;
 /// The cross-language saga scenarios after the control ones: two continuations, the dispatch
 /// lease, the deadline and the local command-failure notice.
 const SAGA_SCENARIOS: usize = 5;
+/// The freshness lead a reset's executor must hold before the hub will target it at level 4: the
+/// two trains there tick 5 s apart, so a 2.5 s lead is reached on every cycle.
+const LEVEL4_RESET_LEAD_MS: i64 = 2_500;
+/// The same lead at level 3, where three trains meet: go ticks every 5 s, python every 4 s and
+/// TypeScript every 3 s, so the widest window between the executor's report and the freshest other
+/// is under 3 s. Keeping this below the smallest status interval (3 s) makes the window reachable
+/// for all three trains; 2.5 s left only narrow phase windows and stalled the await.
+const LEVEL3_RESET_LEAD_MS: i64 = 2_000;
 
 /// The languages a run of `level` proves, in the order the summary names them.
 fn languages_for(level: u8) -> &'static [&'static str] {
@@ -459,7 +467,16 @@ pub async fn run(args: &StoresArgs) -> Res<()> {
         }
 
         for (family, language) in [("postgres", "go"), ("mysql", "typescript")] {
-            let line = reset_scenario(&api, &peer, &keys, &languages, family, language).await?;
+            let line = reset_scenario(
+                &api,
+                &peer,
+                &keys,
+                &languages,
+                family,
+                language,
+                LEVEL3_RESET_LEAD_MS,
+            )
+            .await?;
             println!("ok   reset: {line}");
             scenarios += 1;
         }
@@ -536,7 +553,16 @@ pub async fn run(args: &StoresArgs) -> Res<()> {
     scenarios += 1;
 
     for (family, language) in [("postgres", "go"), ("mysql", "python")] {
-        let line = reset_scenario(&api, &peer, &keys, &languages, family, language).await?;
+        let line = reset_scenario(
+            &api,
+            &peer,
+            &keys,
+            &languages,
+            family,
+            language,
+            LEVEL4_RESET_LEAD_MS,
+        )
+        .await?;
         println!("ok   reset: {line}");
         scenarios += 1;
     }
@@ -1442,6 +1468,7 @@ async fn reset_scenario(
     languages: &[String],
     family: &str,
     language: &str,
+    lead_ms: i64,
 ) -> Res<String> {
     let processor = processor_name(family);
     let executor = instance(language, family);
@@ -1460,7 +1487,7 @@ async fn reset_scenario(
     })
     .await?;
 
-    api.wait_freshest(&processor, &executor, 2_500, Duration::from_secs(30))
+    api.wait_freshest(&processor, &executor, lead_ms, Duration::from_secs(30))
         .await?;
     let before = states(peer, keys, languages, family, &[]).await?;
     let before_executor = before
