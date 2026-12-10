@@ -260,21 +260,6 @@ fn processor_name(family: &str) -> String {
     format!("interop-{family}")
 }
 
-/// How far the instance's status report must lead the freshest other one before the hub is asked
-/// to act on it: the hub runs a reset's execute and a dead-letter call on the freshest report.
-/// With two probes reporting every 4 s and 5 s the phases drift and the two-instance margin is
-/// reachable; with three (levels 2 and 3) the freshest other report is always recent, and a
-/// smaller lead — still orders of magnitude above the gap between the check and the request — is
-/// the largest that recurs within the wait. The probes report every 5 s (Go), 4 s (Python) and 3 s
-/// (TypeScript), so all three trains drift apart.
-fn preferred_lead_ms(languages: &[String], two_instances: i64) -> i64 {
-    if languages.len() > 2 {
-        750
-    } else {
-        two_instances
-    }
-}
-
 /// A fresh key that lands on `partition` of the family's source, by the family's own rule.
 pub(crate) fn key_on_partition(
     family: &str,
@@ -1475,13 +1460,8 @@ async fn reset_scenario(
     })
     .await?;
 
-    api.wait_freshest(
-        &processor,
-        &executor,
-        preferred_lead_ms(languages, 2_500),
-        Duration::from_secs(30),
-    )
-    .await?;
+    api.wait_freshest(&processor, &executor, 2_500, Duration::from_secs(30))
+        .await?;
     let before = states(peer, keys, languages, family, &[]).await?;
     let before_executor = before
         .iter()
@@ -1716,13 +1696,8 @@ async fn dead_letter_scenario(
     )
     .await?;
     let retried = instance(retry, family);
-    api.wait_freshest(
-        &processor,
-        &retried,
-        preferred_lead_ms(languages, 1_500),
-        Duration::from_secs(30),
-    )
-    .await?;
+    api.wait_freshest(&processor, &retried, 1_500, Duration::from_secs(30))
+        .await?;
     let (status, report, body) = api.retry(&processor, &letter.id).await?;
     if status != 200 || report.result != "Retried" || report.instance_id != retried {
         return Err(format!(
