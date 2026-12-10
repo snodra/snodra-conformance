@@ -16,7 +16,10 @@
 //! cross-language sagas over Go and Python. `--stores-level 2` runs scenarios 1 to 4 over the
 //! languages that claim level 2 (`go,python,typescript`): the level-3 control scenarios and the
 //! level-4 saga scenarios are skipped, because a level-2 library has no processor control, no dead
-//! letters and no sagas. Every family gets one partition per language, so each language owns one
+//! letters and no sagas. `--stores-level 3` runs scenarios 1 to 4 over the same three languages and
+//! then the thirteen control scenarios with TypeScript in the cross-language pairs: a level-3
+//! library has processor control and dead letters but no sagas, so only the five level-4 saga
+//! scenarios are skipped. Every family gets one partition per language, so each language owns one
 //! and consumes what the others publish.
 //!
 //! Names carry the run token: the sources are `snodra.interop.<run>.<family>` and the shared
@@ -48,6 +51,9 @@ const SHARED: [&str; 3] = ["postgres", "mysql", "mongo"];
 const LEVEL4_LANGUAGES: [&str; 2] = ["go", "python"];
 /// The languages the level-2 subset supports: one probe per language, one partition each.
 const LEVEL2_LANGUAGES: [&str; 3] = ["go", "python", "typescript"];
+/// The languages the level-3 subset supports: the level-2 ones, which all carry the control
+/// commands, but not the sagas.
+const LEVEL3_LANGUAGES: [&str; 3] = ["go", "python", "typescript"];
 /// The event type the probes publish.
 const EVENT_TYPE: &str = "orders.OrderPlaced";
 /// The level-3 control scenarios after the eight level-2 ones: status, hub pause, a pause each
@@ -61,10 +67,10 @@ const SAGA_SCENARIOS: usize = 5;
 
 /// The languages a run of `level` proves, in the order the summary names them.
 fn languages_for(level: u8) -> &'static [&'static str] {
-    if level == 2 {
-        &LEVEL2_LANGUAGES
-    } else {
-        &LEVEL4_LANGUAGES
+    match level {
+        2 => &LEVEL2_LANGUAGES,
+        3 => &LEVEL3_LANGUAGES,
+        _ => &LEVEL4_LANGUAGES,
     }
 }
 
@@ -77,14 +83,14 @@ pub struct StoresArgs {
     #[arg(long)]
     hub_api: String,
     /// The languages that must be registered, comma-separated (`go,python`, or
-    /// `go,python,typescript` at level 2)
+    /// `go,python,typescript` at level 2 or 3)
     #[arg(long, value_delimiter = ',')]
     languages: Vec<String>,
     /// The run token the harness generated; every source and database name carries it
     #[arg(long)]
     run: String,
-    /// The feature level the run proves: 2 (the level-2 subset, three languages) or 4 (every
-    /// scenario, Go and Python)
+    /// The feature level the run proves: 2 (the level-2 subset, three languages), 3 (the level-3
+    /// subset, the same languages with the control scenarios) or 4 (every scenario, Go and Python)
     #[arg(long, default_value_t = 4)]
     stores_level: u8,
     /// Accepted because the harness passes it to both profiles; every scenario of the stores
@@ -235,9 +241,38 @@ fn subscription_name(family: &str) -> String {
     format!("{SERVICE}.interop-{family}")
 }
 
+/// The names every run shares: the family sources and the one database the shared families use.
+fn names_line(run: &str) -> String {
+    format!(
+        "sources {} (run {run}), one database {} for {}",
+        FAMILIES
+            .iter()
+            .map(|family| source_name(run, family))
+            .collect::<Vec<_>>()
+            .join(", "),
+        database_name(run),
+        SHARED.join(", ")
+    )
+}
+
 /// The processor of one family, as the hub's control paths name it.
 fn processor_name(family: &str) -> String {
     format!("interop-{family}")
+}
+
+/// How far the instance's status report must lead the freshest other one before the hub is asked
+/// to act on it: the hub runs a reset's execute and a dead-letter call on the freshest report.
+/// With two probes reporting every 4 s and 5 s the phases drift and the two-instance margin is
+/// reachable; with three (levels 2 and 3) the freshest other report is always recent, and a
+/// smaller lead — still orders of magnitude above the gap between the check and the request — is
+/// the largest that recurs within the wait. The probes report every 5 s (Go), 4 s (Python) and 3 s
+/// (TypeScript), so all three trains drift apart.
+fn preferred_lead_ms(languages: &[String], two_instances: i64) -> i64 {
+    if languages.len() > 2 {
+        750
+    } else {
+        two_instances
+    }
 }
 
 /// A fresh key that lands on `partition` of the family's source, by the family's own rule.
@@ -290,9 +325,9 @@ fn expected_event_store(family: &str) -> &'static str {
 }
 
 pub async fn run(args: &StoresArgs) -> Res<()> {
-    if args.stores_level != 2 && args.stores_level != 4 {
+    if !(2..=4).contains(&args.stores_level) {
         return Err(format!(
-            "--stores-level {} is not a level the stores profile proves (2 or 4)",
+            "--stores-level {} is not a level the stores profile proves (2, 3 or 4)",
             args.stores_level
         ));
     }
@@ -393,17 +428,7 @@ pub async fn run(args: &StoresArgs) -> Res<()> {
         // A level-2 library has no processor status, no control plane, no dead letters and no
         // sagas: the level-3 and level-4 scenarios are skipped, and the run proves the eight
         // level-2 ones above.
-        println!(
-            "ok   names: sources {} (run {}), one database {} for {}",
-            FAMILIES
-                .iter()
-                .map(|family| source_name(&args.run, family))
-                .collect::<Vec<_>>()
-                .join(", "),
-            args.run,
-            database_name(&args.run),
-            SHARED.join(", ")
-        );
+        println!("ok   names: {}", names_line(&args.run));
         let expected = FAMILIES.len() + SHARED.len();
         if scenarios != expected {
             return Err(format!(
@@ -422,10 +447,88 @@ pub async fn run(args: &StoresArgs) -> Res<()> {
         return Ok(());
     }
 
+    if args.stores_level == 3 {
+        // The level-3 subset: the eight scenarios above over the three languages, then the hub's
+        // control plane over the same pairs, with TypeScript in the cross-language ones. A
+        // level-3 library has processor status, the control plane and dead letters, so every
+        // control scenario runs; it has no sagas, so only the five level-4 saga scenarios are
+        // skipped.
+        let line = status_scenario(&api, &args.run, &languages).await?;
+        println!("ok   status: {line}");
+        scenarios += 1;
+
+        let line = pause_scenario(&api, &peer, &keys, &languages, &args.run, partitions).await?;
+        println!("ok   pause: {line}");
+        scenarios += 1;
+
+        for (family, writer, observer) in [
+            ("mysql", "go", "typescript"),
+            ("mongo", "typescript", "python"),
+        ] {
+            let line = cross_pause_scenario(
+                &api, &peer, &keys, &languages, &args.run, partitions, family, writer, observer,
+            )
+            .await?;
+            println!("ok   pause: {line}");
+            scenarios += 1;
+        }
+
+        for (family, language) in [("postgres", "go"), ("mysql", "typescript")] {
+            let line = reset_scenario(&api, &peer, &keys, &languages, family, language).await?;
+            println!("ok   reset: {line}");
+            scenarios += 1;
+        }
+
+        for (family, park, retry, tag) in [
+            ("postgres", "go", "typescript", "cross"),
+            ("mongo", "typescript", "python", "cross-reverse"),
+            ("mysql", "typescript", "typescript", "typescript"),
+            ("mongo", "python", "python", "python"),
+        ] {
+            let line = dead_letter_scenario(
+                &api, &peer, &keys, &languages, family, park, retry, &args.run, partitions, tag,
+            )
+            .await?;
+            println!("ok   dead letter: {line}");
+            scenarios += 1;
+        }
+
+        let line =
+            retry_all_scenario(&api, &peer, &keys, &languages, &args.run, partitions).await?;
+        println!("ok   dead letter: {line}");
+        scenarios += 1;
+
+        let line = dlt_scenario(&api, &peer, &keys, &languages, &args.run, partitions).await?;
+        println!("ok   dead letter: {line}");
+        scenarios += 1;
+
+        let line = reset_unsupported_scenario(&api).await?;
+        println!("ok   reset: {line}");
+        scenarios += 1;
+
+        println!("ok   names: {}", names_line(&args.run));
+        let expected = FAMILIES.len() + SHARED.len() + L3_SCENARIOS;
+        if scenarios != expected {
+            return Err(format!(
+                "{} of {expected} level-3 scenarios ran; the stores profile requires every one",
+                scenarios
+            ));
+        }
+        println!(
+            "stores: level 3, {} languages, {} scenarios passed across {}, run {}",
+            languages.len(),
+            scenarios,
+            FAMILIES.join(","),
+            args.run
+        );
+        let _ = args.strict;
+        return Ok(());
+    }
+
     // The hub's own control plane, driven through its dashboard API. Pause and resume reach
     // every instance; a reset is a leased operation the hub reports on; a dead-letter call goes
     // to the instance with the freshest status, whichever language that is.
-    let line = status_scenario(&api, &args.run).await?;
+    let line = status_scenario(&api, &args.run, &languages).await?;
     println!("ok   status: {line}");
     scenarios += 1;
 
@@ -484,17 +587,7 @@ pub async fn run(args: &StoresArgs) -> Res<()> {
         scenarios += 1;
     }
 
-    println!(
-        "ok   names: sources {} (run {}), one database {} for {}",
-        FAMILIES
-            .iter()
-            .map(|family| source_name(&args.run, family))
-            .collect::<Vec<_>>()
-            .join(", "),
-        args.run,
-        database_name(&args.run),
-        SHARED.join(", ")
-    );
+    println!("ok   names: {}", names_line(&args.run));
     let expected = FAMILIES.len() + SHARED.len() + L3_SCENARIOS + SAGA_SCENARIOS;
     if scenarios != expected {
         return Err(format!(
@@ -1081,16 +1174,17 @@ async fn marker_scenario(
 
 /// One scenario: the hub's status view of every family, which every other control scenario reads
 /// back.
-async fn status_scenario(api: &Api, run: &str) -> Res<String> {
+async fn status_scenario(api: &Api, run: &str, languages: &[String]) -> Res<String> {
+    let expected = languages.len();
     for family in FAMILIES {
         let processor = processor_name(family);
         let p = wait_processor(api, &processor, Duration::from_secs(30), |p| {
-            p.instances_reporting == 2 && p.state == "RUNNING"
+            p.instances_reporting as usize == expected && p.state == "RUNNING"
         })
         .await?;
-        if p.instances_reporting != 2 {
+        if p.instances_reporting as usize != expected {
             return Err(format!(
-                "{processor}: the hub sees {} instance(s), not 2: {p:?}",
+                "{processor}: the hub sees {} instance(s), not {expected}: {p:?}",
                 p.instances_reporting
             ));
         }
@@ -1143,7 +1237,7 @@ async fn status_scenario(api: &Api, run: &str) -> Res<String> {
         if p.state != "RUNNING" {
             return Err(format!("{processor}: the hub's state is {:?}", p.state));
         }
-        for language in LEVEL4_LANGUAGES {
+        for language in languages {
             let instance = instance(language, family);
             let report = p
                 .instance(&instance)
@@ -1381,8 +1475,13 @@ async fn reset_scenario(
     })
     .await?;
 
-    api.wait_freshest(&processor, &executor, 2_500, Duration::from_secs(30))
-        .await?;
+    api.wait_freshest(
+        &processor,
+        &executor,
+        preferred_lead_ms(languages, 2_500),
+        Duration::from_secs(30),
+    )
+    .await?;
     let before = states(peer, keys, languages, family, &[]).await?;
     let before_executor = before
         .iter()
@@ -1617,8 +1716,13 @@ async fn dead_letter_scenario(
     )
     .await?;
     let retried = instance(retry, family);
-    api.wait_freshest(&processor, &retried, 1_500, Duration::from_secs(30))
-        .await?;
+    api.wait_freshest(
+        &processor,
+        &retried,
+        preferred_lead_ms(languages, 1_500),
+        Duration::from_secs(30),
+    )
+    .await?;
     let (status, report, body) = api.retry(&processor, &letter.id).await?;
     if status != 200 || report.result != "Retried" || report.instance_id != retried {
         return Err(format!(
@@ -2374,9 +2478,10 @@ mod tests {
     #[test]
     fn each_level_names_the_languages_it_proves() {
         assert_eq!(languages_for(2), ["go", "python", "typescript"]);
+        assert_eq!(languages_for(3), ["go", "python", "typescript"]);
         assert_eq!(languages_for(4), ["go", "python"]);
-        assert_eq!(languages_for(3), ["go", "python"]);
         assert_eq!(languages_for(2).len(), 3);
+        assert_eq!(languages_for(3).len(), 3);
         assert_eq!(languages_for(4).len(), 2);
     }
 

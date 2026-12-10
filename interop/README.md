@@ -90,11 +90,15 @@ release this repository pins.
 ## The stores profile
 
 `interop/run.sh --profile stores` proves the shared **brokers and stores** instead of the hub's routing.
-It has two levels:
+It has three levels:
 
 - **Level 4 (the default)** runs every scenario over Go and Python (`LANGUAGES=go,python`), and then
   drives the hub's **processor control plane** and the cross-language **sagas** against the two
   services.
+- **Level 3 (`--stores-level 3`)** runs scenarios 1 to 4 and then the thirteen control scenarios
+  (5 to 16 below) over Go, Python and TypeScript (`LANGUAGES=go,python,typescript`), with TypeScript
+  in the cross-language pairs. A level-3 library has processor status, the control plane and dead
+  letters but no sagas, so only the five saga scenarios are skipped.
 - **Level 2 (`--stores-level 2`)** runs the profile's eight level-2 scenarios over Go, Python and
   TypeScript (`LANGUAGES=go,python,typescript`). A level-2 library has no processor status, no
   control plane, no dead letters and no sagas, so scenarios 5 to 21 below are skipped; the TypeScript
@@ -105,19 +109,21 @@ its schema catalogue on, so every probe declares the shared schemas of
 [`stores/schemas/`](stores/schemas/README.md) (see there for why). The Go and Python probes build
 `main` of each library until the next release of each, which carries the level-4 probe with its saga
 commands and those schemas; the TypeScript probe builds `main` of `snodra-messaging-ts`, which carries
-its level-2 probe.
+its level-3 probe.
 
 ```sh
 unset DOCKER_HOST                          # Docker Desktop; on Rancher Desktop set unix://$HOME/.rd/docker.sock
 SNODRA_HUB_PORT=17000 INTEROP_STRICT=1 LANGUAGES=go,python \
   interop/run.sh --profile stores
 SNODRA_HUB_PORT=17000 INTEROP_STRICT=1 LANGUAGES=go,python,typescript \
+  interop/run.sh --profile stores --stores-level 3
+SNODRA_HUB_PORT=17000 INTEROP_STRICT=1 LANGUAGES=go,python,typescript \
   interop/run.sh --profile stores --stores-level 2
 ```
 
 `GO_SRC`, `PYTHON_SRC` and `TS_SRC` run a local checkout instead of `main`, for example
 `GO_SRC=~/src/snodra-messaging-go PYTHON_SRC=~/src/snodra-messaging-python TS_SRC=~/src/snodra-messaging-ts
-interop/run.sh --profile stores --stores-level 2`.
+interop/run.sh --profile stores --stores-level 3`.
 
 The profile starts one Kafka KRaft broker, RabbitMQ with the stream plugin, PostgreSQL, MySQL and a
 single-node MongoDB replica set. The broker and database images are pinned by digest, and the probe
@@ -128,10 +134,10 @@ host. RabbitMQ, PostgreSQL, MySQL and MongoDB are multi-architecture index diges
 The profile creates one topic per Kafka family, one RabbitMQ super stream and its dead-letter super
 stream, and runs one `store-interop` process per language, each with one instance per store family
 (`<language>-<family>`, registered as the service `store-interop`). Every topic and super stream has one
-partition per language (`INTEROP_PARTITIONS`, two at level 4 and three at level 2), so every language
-owns one and consumes what the others publish. At level 2 the TypeScript image's one-shot topology mode
-replaces the Python init container (`compose.level2.yaml`), because the level-4 init creates two
-partitions.
+partition per language (`INTEROP_PARTITIONS`, two at level 4 and three at levels 2 and 3), so every
+language owns one and consumes what the others publish. At levels 2 and 3 the TypeScript image's
+one-shot topology mode replaces the Python init container (`compose.level2.yaml`), because the
+level-4 init creates two partitions.
 
 The hub's gRPC port is `SNODRA_HUB_PORT` (7000 by default) and its dashboard HTTP API is
 `SNODRA_HUB_HTTP_PORT` (one above it by default), both published on `127.0.0.1`. The driver uses the
@@ -139,7 +145,8 @@ HTTP API for the control scenarios; `run.sh` sets `INTEROP_HUB_WRITE_TOKEN` for 
 (`SNODRA_SERVER_DASHBOARD_WRITE_TOKEN`) and the driver.
 
 The driver asserts, and prints one `ok` line per scenario; every one is required. Scenarios 1 to 4
-run at both levels over every language of the run; 5 to 21 run at level 4 only:
+run at every level over every language of the run; 5 to 16 also run at level 3 (as a 21-scenario
+run); 5 to 21 run at level 4:
 
 1. **A shared Kafka consumer group.** The `kafka` family appends events to the outbox from every
    language; the group `store-interop.interop-kafka` delivers every event exactly once, each
@@ -194,6 +201,17 @@ run at both levels over every language of the run; 5 to 21 run at level 4 only:
 16. **A capability the hub refuses.** The RabbitMQ broker has no management API, so the event store
     declares no replay: `POST …/reset` answers `409 UNSUPPORTED` naming
     `rabbitmq-streams`, with no instance asked and no operation executed.
+
+At level 3 the thirteen control scenarios keep their assertions but pair the languages differently:
+Go writes the pause into MySQL's control store and TypeScript obeys it, TypeScript writes it into
+MongoDB's and Python obeys (7, 8); the resets run on `go-postgres` and on `typescript-mysql` — the
+latter proving the TypeScript probe's own reset end to end, with `resetHandlers: 1`, the replay
+rehandling and the opt-out handler's count unchanged (9, 10); the dead letters are parked by Go and
+retried by TypeScript on PostgreSQL, parked by TypeScript and retried by Python on MongoDB, and
+parked and retried by TypeScript (MySQL) and Python (MongoDB) each by itself (11 to 13); `retry-all`
+uses MongoDB and the event-store scenarios RabbitMQ (14 to 16). Scenarios 17 to 21 are level 4's,
+because a level-3 library has no sagas.
+
 17. **Go starts a saga, Python continues it exactly once.** On PostgreSQL, the start event is
     published on Go's partition and the advanced event on Python's; the final state records
     `startedBy: go`, `advancedBy: python`, `advances: 1`, version 1 and exactly one live instance.
@@ -222,6 +240,7 @@ super stream has one partition per language. `INTEROP_RUN` overrides the token. 
 
 ```text
 stores: level 4, 2 languages, 26 scenarios passed across kafka,rabbitmq,postgres,mysql,mongo, run <token>
+stores: level 3, 3 languages, 21 scenarios passed across kafka,rabbitmq,postgres,mysql,mongo, run <token>
 stores: level 2, 3 languages, 8 scenarios passed across kafka,rabbitmq,postgres,mysql,mongo, run <token>
 ```
 
@@ -229,7 +248,9 @@ stores: level 2, 3 languages, 8 scenarios passed across kafka,rabbitmq,postgres,
 changes nothing there.
 
 The probe processes run one App per family on the library's public API, with the real outbox, relay,
-event consumer, event store and message store add-ons. The Go and Python probes also register the same
+event consumer, event store and message store add-ons. The TypeScript probe adds the status, control,
+poison and allow commands and the reset handler, which the level-3 control scenarios drive across
+languages (level 2 only reads its `State`). The Go and Python probes also register the same
 saga type (`interop-saga`) and state fields, a start/advanced handler, `saga-timeout`, the local
 `SagaCommandFailed` handler and the ordinary notice handler; the driver's `orders.interop.Saga*`
 commands publish the events, read the shared saga state/dispatch/lease and the local notice ledger.
@@ -238,26 +259,27 @@ notice is local, so it stays empty) and, on RabbitMQ, a second subscription read
 source. `images/store-go`, `images/store-python` and `images/store-typescript` build them from
 `GO_REF` / `PYTHON_REF` / `TS_REF` (`main` until the next release of each library; a tag or a full
 commit SHA also works), or from `GO_SRC` / `PYTHON_SRC` / `TS_SRC`, which override the refs. The
-Python probe reports its status every 4 s (the Go one keeps the 5 s default), so the two report
-phases drift and the driver can wait for either language to be the freshest instance the hub picks for
-a reset or a dead-letter call. `run.sh` stops every container and anonymous volume it started; the
-topics, streams and databases live only in those containers, so a finished run leaves nothing
-behind.
+Python probe reports its status every 4 s (the Go one keeps the 5 s default and the TypeScript one
+reports every 3 s), so the three report phases drift and the driver can wait for any language to be
+the freshest instance the hub picks for a reset or a dead-letter call. `run.sh` stops every container
+and anonymous volume it started; the topics, streams and databases live only in those containers, so a
+finished run leaves nothing behind.
 
 ## Known limits
 
 - **Kotlin and Rust in the stores profile.** Their store-interop services do not exist yet: level 4
-  supports `LANGUAGES=go,python` and level 2 `LANGUAGES=go,python,typescript`, and the profile refuses
-  any other language set instead of skipping scenarios. The follow-up is one probe per language (the
-  same commands, `interop-<family>` processor and subscription, an `images/store-<lang>` image),
+  supports `LANGUAGES=go,python`, and levels 2 and 3 `LANGUAGES=go,python,typescript`, and the profile
+  refuses any other language set instead of skipping scenarios. The follow-up is one probe per language
+  (the same commands, `interop-<family>` processor and subscription, an `images/store-<lang>` image),
   `KOTLIN_REF`/`RUST_REF` and their `_SRC` variants, and a language list in `languages_for()` for the
   level they prove. The partition count follows the language list, and the level-4 scenarios keep
   their two-language shape. The saga records on SQL and MongoDB use the same layouts those libraries
   implement; the cross-language saga run is Go/Python until their store-interop services exist.
-- **A level-2 language in a level-4 run.** The level-4 scenarios are cross-language (the hub pauses
-  and resets every instance of a processor, and a saga continues across languages), so they run only
-  in the level-4 language set. A level-2 library joins through `--stores-level 2`, where the eight
-  level-2 scenarios prove it shares the brokers and the stores.
+- **A level-2 or level-3 language in a level-4 run.** The level-4 scenarios are cross-language (the hub
+  pauses and resets every instance of a processor, and a saga continues across languages), so they run
+  only in the level-4 language set. A level-2 library joins through `--stores-level 2`, where the eight
+  level-2 scenarios prove it shares the brokers and the stores; a level-3 library joins through
+  `--stores-level 3`, which adds the thirteen control scenarios with the level-3 pairs.
 
 - **The event-store dead-letter mode is proved on RabbitMQ.** The `rabbitmq` family publishes to its
   `.dlt` super stream and the probe subscribes there; the Kafka families stay in `collection` mode, so

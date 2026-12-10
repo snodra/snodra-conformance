@@ -7,7 +7,7 @@
 #     interop/run.sh --profile stores --stores-level 2
 #
 # Environment: LANGUAGES (default go,rust,kotlin,python; the stores profile runs go,python at
-# level 4 and go,python,typescript at level 2),
+# level 4 and go,python,typescript at level 2 or 3),
 # SNODRA_SERVER_VERSION (hub image, default 0.8.0), SNODRA_HUB_PORT (the hub's gRPC host port,
 # default 7000; use 17000 on macOS, where the AirPlay Receiver holds 7000),
 # SNODRA_HUB_HTTP_PORT (the dashboard HTTP host port, default one above SNODRA_HUB_PORT),
@@ -20,12 +20,14 @@
 # compose.level2.yaml; the exchange profile builds main of each library until the next release,
 # which carries the conformance service's shared schemas; a ref is a tag or a full commit SHA. The
 # stores profile builds main of Go and Python, which carry the level-4 store-interop probes; the
-# level-2 subset also builds main of snodra-messaging-ts, which carries its level-2 probe). The stores profile's --strict changes nothing because every scenario is required.
+# level-2 and level-3 subsets also build main of snodra-messaging-ts, which carries its level-3
+# probe). The stores profile's --strict changes nothing because every scenario is required.
 # It also reads INTEROP_RUN (the unique token of the run; default generated), INTEROP_PARTITIONS
 # (the partitions of every topic and super stream; default one per language) and
 # INTEROP_HUB_WRITE_TOKEN (the dashboard write credential the control scenarios use; default
 # snodra-interop-write-token). --stores-level 2 proves the level-2 subset over go, python and
-# typescript; the default 4 proves every scenario over go and python.
+# typescript; --stores-level 3 adds the control scenarios over the same three languages, with
+# TypeScript in the cross-language pairs; the default 4 proves every scenario over go and python.
 # Exit 0 only when every exchange it ran passed. The summary line names the required exchanges that
 # were not exercised (those of the LOCAL_SENDERS); with INTEROP_STRICT=1 any such exchange is a failure.
 set -euo pipefail
@@ -127,11 +129,11 @@ case "$profile" in
   stores)
     compose_profiles=(--profile stores)
     stores_level="${stores_level:-4}"
-    if [[ "$stores_level" != 2 && "$stores_level" != 4 ]]; then
-      echo "run.sh --profile stores: --stores-level must be 2 or 4" >&2
+    if [[ "$stores_level" != 2 && "$stores_level" != 3 && "$stores_level" != 4 ]]; then
+      echo "run.sh --profile stores: --stores-level must be 2, 3 or 4" >&2
       exit 2
     fi
-    if [[ "$stores_level" == 2 ]]; then
+    if [[ "$stores_level" == 2 || "$stores_level" == 3 ]]; then
       languages="${LANGUAGES:-go,python,typescript}"
       wanted="go,python,typescript"
     else
@@ -144,11 +146,11 @@ case "$profile" in
       exit 2
     fi
     # One partition per language: every language owns one and consumes what the others publish.
-    # The level-2 subset overrides the RabbitMQ init so it creates that many partitions.
+    # The level-2 and level-3 subsets override the RabbitMQ init so it creates that many partitions.
     partitions="${INTEROP_PARTITIONS:-$(printf '%s\n' ${languages//,/ } | wc -l | tr -d ' ')}"
     export INTEROP_PARTITIONS="$partitions"
     services="store-go store-python"
-    if [[ "$stores_level" == 2 ]]; then
+    if [[ "$stores_level" != 4 ]]; then
       compose_files=(-f compose.yaml -f compose.level2.yaml)
       services="$services store-typescript"
     fi
@@ -161,7 +163,7 @@ case "$profile" in
     cargo run -q -p snodra-interop -- stores --hub "127.0.0.1:$port" --hub-api "127.0.0.1:$http_port" --languages "$languages" --run "$run" --stores-level "$stores_level" ${strict[@]+"${strict[@]}"} || status=$?
     # The languages, not the compose services: the summary names each library's commit.
     refs=(go python)
-    if [[ "$stores_level" == 2 ]]; then
+    if [[ "$stores_level" != 4 ]]; then
       refs=(go python typescript)
     fi
     print_refs "${refs[@]}"

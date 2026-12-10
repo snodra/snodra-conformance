@@ -2,7 +2,9 @@
 # the TypeScript probe and replaces the Python RabbitMQ topology init with the TypeScript image's
 # one-shot topology mode. The subset runs one partition per language (three), so every language owns
 # one and consumes what the others publish; `run.sh` selects this file and sets INTEROP_PARTITIONS.
-# The level-4 run (Go and Python) keeps compose.yaml's Python init and two partitions.
+# The level-3 subset (`--stores-level 3`) uses the same three probes and partitions and adds the
+# control scenarios. The level-4 run (Go and Python) keeps compose.yaml's Python init and two
+# partitions.
 services:
   rabbitmq-init:
     build:
@@ -44,6 +46,11 @@ services:
       INTEROP_LANGUAGE: typescript
       INTEROP_HUB: hub:7000
       INTEROP_FAMILIES: kafka,rabbitmq,postgres,mysql,mongo
+      # The hub picks the executor of a reset and the instance of a dead-letter call by the age of
+      # their status reports. Go keeps the 5 s default and Python reports every 4 s; TypeScript
+      # reports every 3 s so the three trains drift apart — two 5 s timers would lock one language
+      # ahead forever — and the driver can wait for any of them to be the freshest.
+      SNODRA_SERVER_STATUS_INTERVAL_MS: "3000"
       INTEROP_KAFKA_BOOTSTRAP: kafka:9092
       INTEROP_RABBITMQ_HOST: rabbitmq
       INTEROP_RABBITMQ_PORT: "5552"
