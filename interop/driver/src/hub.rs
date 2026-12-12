@@ -378,8 +378,11 @@ impl Api {
         Ok((status, body))
     }
 
-    /// Waits until `instance`'s report is the freshest of the processor's by at least `margin_ms`:
-    /// the hub picks that instance for a reset execute and a dead-letter call.
+    /// Waits until `instance`'s report is the freshest of the processor's by at least `margin_ms`
+    /// and no other instance is due to report within `NEXT_REPORT_GUARD_MS`: the hub picks the
+    /// freshest instance when the call arrives, so a report another train sends between this
+    /// check and the call would send it elsewhere. Each instance's next report is predicted from
+    /// its language's status period (`status_period_ms`).
     pub async fn wait_freshest(
         &self,
         processor: &str,
@@ -392,33 +395,60 @@ impl Api {
         loop {
             let aggregate = self.processor(SERVICE, processor).await?;
             let mine = aggregate.instance(instance);
-            let others: Vec<i64> = aggregate
+            let mut others = Vec::new();
+            for other in aggregate
                 .instances
                 .iter()
                 .filter(|i| i.instance_id != instance)
-                .map(|i| i.status_age_ms)
-                .collect();
-            if let (Some(mine), Some(other)) = (mine, others.iter().min()) {
-                if mine.status_age_ms + margin_ms < *other {
+            {
+                let period = status_period_ms(&other.instance_id)?;
+                others.push((other.status_age_ms, period - other.status_age_ms));
+            }
+            let freshest_other = others.iter().map(|(age, _)| *age).min();
+            let soonest_next = others.iter().map(|(_, next)| *next).min();
+            if let (Some(mine), Some(other), Some(next)) = (mine, freshest_other, soonest_next) {
+                if mine.status_age_ms + margin_ms < other && next > NEXT_REPORT_GUARD_MS {
                     return Ok(());
                 }
                 last = format!(
-                    "{instance} reported {} ms ago, the freshest other {} ms ago",
-                    mine.status_age_ms, other
+                    "{instance} reported {} ms ago, the freshest other {other} ms ago, the next other report due in {next} ms",
+                    mine.status_age_ms
                 );
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(format!(
-                    "{instance}'s report never became the freshest of {processor} by {margin_ms} ms within {limit:?} ({last})"
+                    "{instance}'s report never became the freshest of {processor} by {margin_ms} ms, with no other report due within {NEXT_REPORT_GUARD_MS} ms, within {limit:?} ({last})"
                 ));
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 }
 
 /// The service every probe registers; the control paths name it.
 pub const SERVICE: &str = "store-interop";
+
+/// Each store probe's status period, as the harness's compose files set it
+/// (`SNODRA_SERVER_STATUS_INTERVAL_MS`; Go keeps the library's 5 s default). The test
+/// `status_periods_match_the_compose_files` keeps the two in step.
+pub const STATUS_PERIODS_MS: [(&str, i64); 3] =
+    [("go", 5_000), ("python", 4_000), ("typescript", 3_000)];
+
+/// How far ahead `wait_freshest` requires every other instance's next report to be: more than the
+/// time from its check to the hub picking an instance (one GET and one POST, tens of ms). With the
+/// three periods above and a 1.5 s lead, a phase simulation over 4 000 phase sets finds a window
+/// within 45 s for every language at 300 ms; at 400 ms some phase sets have none for Go or Python.
+pub const NEXT_REPORT_GUARD_MS: i64 = 300;
+
+/// The status period of `instance` (`<language>-<family>`).
+pub fn status_period_ms(instance: &str) -> Res<i64> {
+    let language = instance.split('-').next().unwrap_or_default();
+    STATUS_PERIODS_MS
+        .iter()
+        .find(|(name, _)| *name == language)
+        .map(|(_, period)| *period)
+        .ok_or_else(|| format!("no status period is known for the instance {instance}"))
+}
 
 /// One path segment: the ids the hub accepts carry no slash, but a letter id is opaque text.
 fn segment(value: &str) -> String {
@@ -427,4 +457,50 @@ fn segment(value: &str) -> String {
         .replace('/', "%2F")
         .replace('?', "%3F")
         .replace('#', "%23")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The interval compose sets for a service, or None when it keeps the library default: the
+    /// lines of the service's block, up to the next line indented two spaces (the next service).
+    fn compose_interval(file: &str, service: &str) -> Option<i64> {
+        let header = format!("  {service}:");
+        let block = file
+            .lines()
+            .skip_while(|line| *line != header)
+            .skip(1)
+            .take_while(|line| !(line.starts_with("  ") && !line.starts_with("   ")));
+        for line in block {
+            if let Some(value) = line
+                .trim()
+                .strip_prefix("SNODRA_SERVER_STATUS_INTERVAL_MS:")
+            {
+                return value.trim().trim_matches('"').parse().ok();
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn status_periods_match_the_compose_files() {
+        let base = include_str!("../../compose.yaml");
+        let overlay = include_str!("../../compose.level2.yaml");
+        assert_eq!(compose_interval(base, "store-go"), None);
+        assert_eq!(
+            status_period_ms("go-mysql"),
+            Ok(5_000),
+            "the library default"
+        );
+        assert_eq!(
+            compose_interval(base, "store-python"),
+            Some(status_period_ms("python-mysql").unwrap())
+        );
+        assert_eq!(
+            compose_interval(overlay, "store-typescript"),
+            Some(status_period_ms("typescript-mysql").unwrap())
+        );
+        assert!(status_period_ms("rust-mysql").is_err());
+    }
 }

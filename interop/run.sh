@@ -6,8 +6,8 @@
 #   SNODRA_HUB_PORT=17000 LANGUAGES=go,python,typescript \
 #     interop/run.sh --profile stores --stores-level 2
 #
-# Environment: LANGUAGES (default go,rust,kotlin,python; the stores profile runs go,python at
-# level 4 and go,python,typescript at level 2 or 3),
+# Environment: LANGUAGES (default go,rust,kotlin,python; the stores profile runs
+# go,python,typescript at every level),
 # SNODRA_SERVER_VERSION (hub image, default 0.8.0), SNODRA_HUB_PORT (the hub's gRPC host port,
 # default 7000; use 17000 on macOS, where the AirPlay Receiver holds 7000),
 # SNODRA_HUB_HTTP_PORT (the dashboard HTTP host port, default one above SNODRA_HUB_PORT),
@@ -19,15 +19,15 @@
 # KOTLIN_SRC, PYTHON_REF / PYTHON_SRC and TS_REF / TS_SRC (see compose.yaml and
 # compose.level2.yaml; the exchange profile builds main of each library until the next release,
 # which carries the conformance service's shared schemas; a ref is a tag or a full commit SHA. The
-# stores profile builds main of Go and Python, which carry the level-4 store-interop probes; the
-# level-2 and level-3 subsets also build main of snodra-messaging-ts, which carries its level-3
-# probe). The stores profile's --strict changes nothing because every scenario is required.
+# stores profile builds main of Go, Python and snodra-messaging-ts, whose store-interop probes
+# carry the level-4 commands). The stores profile's --strict changes nothing because every scenario is required.
 # It also reads INTEROP_RUN (the unique token of the run; default generated), INTEROP_PARTITIONS
 # (the partitions of every topic and super stream; default one per language) and
 # INTEROP_HUB_WRITE_TOKEN (the dashboard write credential the control scenarios use; default
 # snodra-interop-write-token). --stores-level 2 proves the level-2 subset over go, python and
 # typescript; --stores-level 3 adds the control scenarios over the same three languages, with
-# TypeScript in the cross-language pairs; the default 4 proves every scenario over go and python.
+# TypeScript in the cross-language pairs; the default 4 proves every scenario over the same three,
+# with every Go/Python pair kept and TypeScript added to the control and saga roles.
 # Exit 0 only when every exchange it ran passed. The summary line names the required exchanges that
 # were not exercised (those of the LOCAL_SENDERS); with INTEROP_STRICT=1 any such exchange is a failure.
 set -euo pipefail
@@ -133,27 +133,19 @@ case "$profile" in
       echo "run.sh --profile stores: --stores-level must be 2, 3 or 4" >&2
       exit 2
     fi
-    if [[ "$stores_level" == 2 || "$stores_level" == 3 ]]; then
-      languages="${LANGUAGES:-go,python,typescript}"
-      wanted="go,python,typescript"
-    else
-      languages="${LANGUAGES:-go,python}"
-      wanted="go,python"
-    fi
+    languages="${LANGUAGES:-go,python,typescript}"
+    wanted="go,python,typescript"
     sorted="$(printf '%s\n' ${languages//,/ } | sort | paste -sd, -)"
     if [[ "$sorted" != "$wanted" ]]; then
       echo "run.sh --profile stores --stores-level ${stores_level}: LANGUAGES must be ${wanted}; the other languages' store-interop services are a follow-up" >&2
       exit 2
     fi
     # One partition per language: every language owns one and consumes what the others publish.
-    # The level-2 and level-3 subsets override the RabbitMQ init so it creates that many partitions.
+    # The level-2 overlay, used at every level, replaces the RabbitMQ init so it creates that many.
     partitions="${INTEROP_PARTITIONS:-$(printf '%s\n' ${languages//,/ } | wc -l | tr -d ' ')}"
     export INTEROP_PARTITIONS="$partitions"
-    services="store-go store-python"
-    if [[ "$stores_level" != 4 ]]; then
-      compose_files=(-f compose.yaml -f compose.level2.yaml)
-      services="$services store-typescript"
-    fi
+    compose_files=(-f compose.yaml -f compose.level2.yaml)
+    services="store-go store-python store-typescript"
     run="${INTEROP_RUN:-$(date +%s)$$}"
     export INTEROP_RUN="$run"
     # shellcheck disable=SC2086 # the service names are a word list
@@ -162,11 +154,7 @@ case "$profile" in
     # shellcheck disable=SC2086 # the service names are a word list
     cargo run -q -p snodra-interop -- stores --hub "127.0.0.1:$port" --hub-api "127.0.0.1:$http_port" --languages "$languages" --run "$run" --stores-level "$stores_level" ${strict[@]+"${strict[@]}"} || status=$?
     # The languages, not the compose services: the summary names each library's commit.
-    refs=(go python)
-    if [[ "$stores_level" != 4 ]]; then
-      refs=(go python typescript)
-    fi
-    print_refs "${refs[@]}"
+    print_refs go python typescript
     if ((status != 0)); then
       # shellcheck disable=SC2086 # the service names are a word list
       compose logs --no-color --tail 100 $services kafka kafka-init rabbitmq rabbitmq-init postgres mysql mongo mongo-init >&2 || true

@@ -5,10 +5,9 @@ service, `store-interop`, on one hub with its schema catalogue on. A hub refuses
 version of a live contract, and each library generates its own document for a type (a Go string is
 `{"type":"string"}`, a Python `str | None` is nullable), so the probes declare these files instead, byte for
 byte, as the schema overrides of their commands: `examples/store-interop/schemas/` in
-`snodra-messaging-go`, in `snodra-messaging-python` and in `snodra-messaging-ts` hold the same files. The Go
-and Python probes vendor all 30 (their level-4 commands included); the TypeScript probe vendors the eight of
-its level-2 commands (`Who`, `Publish`, `PublishRaw`, `State` and their responses). Each probe's own test
-checks its `Register` against them.
+`snodra-messaging-go`, in `snodra-messaging-python` and in `snodra-messaging-ts` hold the same files. The Go,
+Python and TypeScript probes vendor all 30 (their level-4 commands included). Each probe's own test checks
+its `Register` against them.
 
 | File | Document |
 |---|---|

@@ -1,7 +1,8 @@
 # One real hub and one conformance service per language, all as service `conformance-interop`
 # (instance id = the language). The `stores` profile adds the brokers, the databases and one
-# store-interop probe process per language, on service `store-interop`. The level-2 subset adds
-# compose.level2.yaml, which brings the TypeScript probe and its RabbitMQ topology init. Run
+# store-interop probe process per language, on service `store-interop`. run.sh adds
+# compose.level2.yaml at every stores level, which brings the TypeScript probe and its RabbitMQ
+# topology init. Run
 # through run.sh. The project name comes from run.sh (-p), unique per run.
 
 x-service: &service
@@ -239,9 +240,9 @@ services:
       retries: 60
       start_period: 20s
 
-  # The one super stream and its dead-letter stream, two partitions at level 4 (the level-2 subset's
-  # init in compose.level2.yaml creates INTEROP_PARTITIONS, one per language), created through the
-  # stream protocol by the same client the RabbitMQ add-on uses.
+  # The one super stream and its dead-letter stream, two partitions, created through the stream
+  # protocol by the same client the RabbitMQ add-on uses. run.sh replaces it with the TypeScript
+  # init of compose.level2.yaml, which creates INTEROP_PARTITIONS, one per language.
   rabbitmq-init:
     <<: *store
     build: *store-python-build

@@ -9,7 +9,7 @@ service send to every other through the hub.
 ```sh
 interop/run.sh                                  # LANGUAGES=go,rust,kotlin,python
 SNODRA_HUB_PORT=17000 interop/run.sh            # macOS: the AirPlay Receiver holds port 7000
-LANGUAGES=go,python interop/run.sh --profile stores   # the brokers and stores, Go and Python
+interop/run.sh --profile stores                 # the brokers and stores, Go, Python and TypeScript
 ```
 
 It needs Docker with compose (it builds four images and starts the hub image
@@ -42,7 +42,7 @@ The hub runs with its schema catalogue on, so every service declares the shared 
 what lets four languages serve one type under one service name. The Go, Kotlin and Python images build `main` of their
 library until the next release of each (the examples that declare the shared schemas are on `main` and no release carries
 them yet); `GO_REF`, `KOTLIN_REF` and `PYTHON_REF` pin a tag or a
-commit (a full SHA: a git build context takes no short one). The stores profile builds `main` of Go and Python too, for the same reason: the two probes declare the shared schemas of
+commit (a full SHA: a git build context takes no short one). The stores profile builds `main` of Go, Python and TypeScript too, for the same reason: the three probes declare the shared schemas of
 [`stores/schemas/`](stores/schemas/README.md). The Rust reference service builds on the `snodra-messaging`
 release this repository pins.
 
@@ -92,9 +92,12 @@ release this repository pins.
 `interop/run.sh --profile stores` proves the shared **brokers and stores** instead of the hub's routing.
 It has three levels:
 
-- **Level 4 (the default)** runs every scenario over Go and Python (`LANGUAGES=go,python`), and then
-  drives the hub's **processor control plane** and the cross-language **sagas** against the two
-  services.
+- **Level 4 (the default)** runs every scenario over Go, Python and TypeScript
+  (`LANGUAGES=go,python,typescript`), and then drives the hub's **processor control plane** and the
+  cross-language **sagas** against the three services. Every Go/Python pairing of the control and
+  saga scenarios is kept, and TypeScript is added to each role (see "TypeScript at level 4" below).
+  Running TypeScript's probe here does not make TypeScript a level-4 claim: the library publishes
+  level 3, and its level-4 runtime is still in progress.
 - **Level 3 (`--stores-level 3`)** runs scenarios 1 to 4 and then the thirteen control scenarios
   (5 to 16 below) over Go, Python and TypeScript (`LANGUAGES=go,python,typescript`), with TypeScript
   in the cross-language pairs. A level-3 library has processor status, the control plane and dead
@@ -109,11 +112,11 @@ its schema catalogue on, so every probe declares the shared schemas of
 [`stores/schemas/`](stores/schemas/README.md) (see there for why). The Go and Python probes build
 `main` of each library until the next release of each, which carries the level-4 probe with its saga
 commands and those schemas; the TypeScript probe builds `main` of `snodra-messaging-ts`, which carries
-its level-3 probe.
+the same level-3 commands and the level-4 saga commands.
 
 ```sh
 unset DOCKER_HOST                          # Docker Desktop; on Rancher Desktop set unix://$HOME/.rd/docker.sock
-SNODRA_HUB_PORT=17000 INTEROP_STRICT=1 LANGUAGES=go,python \
+SNODRA_HUB_PORT=17000 INTEROP_STRICT=1 LANGUAGES=go,python,typescript \
   interop/run.sh --profile stores
 SNODRA_HUB_PORT=17000 INTEROP_STRICT=1 LANGUAGES=go,python,typescript \
   interop/run.sh --profile stores --stores-level 3
@@ -134,10 +137,9 @@ host. RabbitMQ, PostgreSQL, MySQL and MongoDB are multi-architecture index diges
 The profile creates one topic per Kafka family, one RabbitMQ super stream and its dead-letter super
 stream, and runs one `store-interop` process per language, each with one instance per store family
 (`<language>-<family>`, registered as the service `store-interop`). Every topic and super stream has one
-partition per language (`INTEROP_PARTITIONS`, two at level 4 and three at levels 2 and 3), so every
-language owns one and consumes what the others publish. At levels 2 and 3 the TypeScript image's
-one-shot topology mode replaces the Python init container (`compose.level2.yaml`), because the
-level-4 init creates two partitions.
+partition per language (`INTEROP_PARTITIONS`, three at every level), so every language owns one and
+consumes what the others publish. The TypeScript image's one-shot topology mode replaces the Python
+init container at every level (`compose.level2.yaml`), because that init creates two partitions.
 
 The hub's gRPC port is `SNODRA_HUB_PORT` (7000 by default) and its dashboard HTTP API is
 `SNODRA_HUB_HTTP_PORT` (one above it by default), both published on `127.0.0.1`. The driver uses the
@@ -146,7 +148,8 @@ HTTP API for the control scenarios; `run.sh` sets `INTEROP_HUB_WRITE_TOKEN` for 
 
 The driver asserts, and prints one `ok` line per scenario; every one is required. Scenarios 1 to 4
 run at every level over every language of the run; 5 to 16 also run at level 3 (as a 21-scenario
-run); 5 to 21 run at level 4:
+run); 5 to 21 run at level 4, with the pairings below and the TypeScript ones of "TypeScript at
+level 4" (a 39-scenario run):
 
 1. **A shared Kafka consumer group.** The `kafka` family appends events to the outbox from every
    language; the group `store-interop.interop-kafka` delivers every event exactly once, each
@@ -161,7 +164,7 @@ run); 5 to 21 run at level 4:
 4. **A processed marker skips the duplicate in the other language.** One event id is published on
    partition 0 (handled by the language that owns it) and again on partition 1: the other language's
    consumer finds the marker and records a duplicate delivery, one handled delivery in all.
-5. **The status view.** `GET /api/v1/processors` reports every family's processor with two instances,
+5. **The status view.** `GET /api/v1/processors` reports every family's processor with one instance per language,
    its subscription and source, its event store (`kafka` or `rabbitmq-streams`), its capabilities and
    its dead-letter mode (`collection`, or `event-store` on RabbitMQ).
 6. **Pause and resume through the hub.** `POST …/pause` acknowledges both instances; the status turns
@@ -173,14 +176,27 @@ run); 5 to 21 run at level 4:
 8. **A pause Python persists, obeyed by Go.** The reverse on MongoDB: Python writes `paused = true`
    (by `python`), Go's state reads `pausedBy: python`, its status becomes `PAUSED` and it handles
    nothing until the hub's resume.
-9. **Reset and replay on Go.** The processor is paused, then `POST …/reset {"to":"earliest"}` is
-   called with the Go instance's report the freshest (the hub executes on it): the report names
-   `go-postgres` as `executedBy`, both instances prepare and finish, the ranges, deleted markers and
-   the reset handler are counted, the status reports `replaying` with each range's `replayUntil`, the
+9. **Reset and replay.** The processor is paused, then `POST …/reset {"to":"earliest"}` is called and
+   the hub executes it on the instance whose status report is the freshest: the report names it as
+   `executedBy`, every instance prepares and finishes, the ranges, deleted markers and the reset
+   handler are counted, the status reports `replaying` with each range's `replayUntil`, the executor's
    committed positions moved to each range's `from`, and after `POST …/resume` the replay closes while
-   the normal handler runs again and the `@DisallowReplay` handler does not.
-10. **Reset and replay on Python.** The same on MySQL with `python-mysql` as the executor and the
-    `replay=False` handler's count unchanged.
+   the normal handler runs again on the executor and the opt-out handler (`@DisallowReplay`,
+   `replay=False`) runs again on no instance.
+10. **Each language executes a reset.** At level 4 the hub picks every executor freely and the
+    driver proves each language's execute path by coverage: it resets the PostgreSQL, MySQL and
+    MongoDB processors in turn, verifying each reset as in 9, until each of Go, Python and TypeScript
+    has executed one, and fails after 40 resets naming the language that executed none and the
+    executors seen. The timing rule makes the hub's choice follow the reporting rates: before each
+    reset the driver waits until every instance reports `PAUSED` in its own status (the hub's
+    aggregate is `PAUSED` as soon as one does, and a reset sent then always lands on that instance),
+    then waits a uniformly random 0–5 s, one full period of the slowest status train, so the request
+    lands at a moment independent of every train. The run prints one line per language, naming the
+    reset it executed and how many resets the coverage took, so the scenario count does not depend
+    on that number. Coverage takes three resets at best and 40 at most, about 20 s each. The
+    trains' phases are fixed per run and move each language's share; 40 keeps the chance that some
+    language executes none under 0.1 % even when Go's share is 0.16, its 5th percentile over
+    simulated phase sets.
 11. **A dead letter parked by Go, retried by Python.** Go's handler rejects an event on its PostgreSQL
     partition; both languages list the `HANDLER_FAILED` letter in the shared store; both instances
     are allowed the id, the hub's retry goes to the freshest instance, and the response names the
@@ -202,15 +218,41 @@ run); 5 to 21 run at level 4:
     declares no replay: `POST …/reset` answers `409 UNSUPPORTED` naming
     `rabbitmq-streams`, with no instance asked and no operation executed.
 
-At level 3 the thirteen control scenarios keep their assertions but pair the languages differently:
+At level 3 the thirteen control scenarios keep their assertions but pair the languages differently
+(and scenarios 9 and 10 are two resets the hub may execute on any instance, sent right after the
+aggregate turns `PAUSED`):
 Go writes the pause into MySQL's control store and TypeScript obeys it, TypeScript writes it into
-MongoDB's and Python obeys (7, 8); the resets run on `go-postgres` and on `typescript-mysql` — the
-latter proving the TypeScript probe's own reset end to end, with `resetHandlers: 1`, the replay
-rehandling and the opt-out handler's count unchanged (9, 10); the dead letters are parked by Go and
+MongoDB's and Python obeys (7, 8); the resets run on PostgreSQL and MySQL (9, 10); the dead letters are parked by Go and
 retried by TypeScript on PostgreSQL, parked by TypeScript and retried by Python on MongoDB, and
 parked and retried by TypeScript (MySQL) and Python (MongoDB) each by itself (11 to 13); `retry-all`
 uses MongoDB and the event-store scenarios RabbitMQ (14 to 16). Scenarios 17 to 21 are level 4's,
 because a level-3 library has no sagas.
+
+### TypeScript at level 4
+
+Every Go/Python scenario above runs at level 4 as written, and TypeScript is added to each role:
+
+- **Pause (7, 8):** two more cross pauses, Go writing into MySQL's control store and TypeScript
+  obeying, and TypeScript writing into MongoDB's and Python obeying (four in all).
+- **Reset (9, 10):** the coverage of 10 over the three languages (three lines, one per language).
+- **Dead letters (11 to 13):** parked by Go and retried by TypeScript on PostgreSQL, parked by
+  TypeScript and retried by Python on MongoDB, and parked and retried by TypeScript on MySQL (seven
+  in all).
+- **Continuation (17, 18):** TypeScript starts a saga on PostgreSQL that Go continues, and Python
+  starts one on MongoDB that TypeScript continues.
+- **Dispatch lease (19):** the Go-recorded lease of 19 picks its refused probe as before (the first
+  language other than the holder, in sorted order); two more prove TypeScript on each side: fresh
+  sagas until TypeScript's relay holds the lease on MongoDB, and until a relay other than
+  TypeScript's holds it on PostgreSQL while TypeScript's probe sees the pending entry and is refused.
+- **Deadline (20):** a deadline TypeScript schedules on MongoDB fires in another language, and one
+  Python schedules on PostgreSQL is retried, each time with a fresh random due time within the
+  scheduler period (at most 60), until TypeScript fires it.
+- **Notice (21):** on MongoDB, a saga Python starts and Go records a failing command in, retried on
+  fresh sagas until TypeScript delivers the local notice. Every notice scenario sums the ordinary
+  and published counts over every language: exactly one ordinary delivery, in the language the state
+  names, and no publication.
+
+Every retry over fresh sagas or due times is bounded and fails naming the role it could not observe.
 
 17. **Go starts a saga, Python continues it exactly once.** On PostgreSQL, the start event is
     published on Go's partition and the advanced event on Python's; the final state records
@@ -239,7 +281,7 @@ Names carry a run token generated by `run.sh`: the sources are
 super stream has one partition per language. `INTEROP_RUN` overrides the token. The last line reads:
 
 ```text
-stores: level 4, 2 languages, 26 scenarios passed across kafka,rabbitmq,postgres,mysql,mongo, run <token>
+stores: level 4, 3 languages, 39 scenarios passed across kafka,rabbitmq,postgres,mysql,mongo, run <token>
 stores: level 3, 3 languages, 21 scenarios passed across kafka,rabbitmq,postgres,mysql,mongo, run <token>
 stores: level 2, 3 languages, 8 scenarios passed across kafka,rabbitmq,postgres,mysql,mongo, run <token>
 ```
@@ -250,31 +292,36 @@ changes nothing there.
 The probe processes run one App per family on the library's public API, with the real outbox, relay,
 event consumer, event store and message store add-ons. The TypeScript probe adds the status, control,
 poison and allow commands and the reset handler, which the level-3 control scenarios drive across
-languages (level 2 only reads its `State`). The Go and Python probes also register the same
+languages (level 2 only reads its `State`). The Go, Python and TypeScript probes also register the same
 saga type (`interop-saga`) and state fields, a start/advanced handler, `saga-timeout`, the local
 `SagaCommandFailed` handler and the ordinary notice handler; the driver's `orders.interop.Saga*`
-commands publish the events, read the shared saga state/dispatch/lease and the local notice ledger.
+commands publish the events, read the shared saga state/dispatch/lease and the local notice ledger;
+the TypeScript probe serves the same saga commands.
 A raw probe subscription to each family source records a published `snodra.SagaCommandFailed` (the
 notice is local, so it stays empty) and, on RabbitMQ, a second subscription reads the dead-letter
 source. `images/store-go`, `images/store-python` and `images/store-typescript` build them from
 `GO_REF` / `PYTHON_REF` / `TS_REF` (`main` until the next release of each library; a tag or a full
 commit SHA also works), or from `GO_SRC` / `PYTHON_SRC` / `TS_SRC`, which override the refs. The
 Python probe reports its status every 4 s (the Go one keeps the 5 s default and the TypeScript one
-reports every 3 s), so the three report phases drift and the driver can wait for any language to be
-the freshest instance the hub picks for a reset or a dead-letter call. `run.sh` stops every container
-and anonymous volume it started; the topics, streams and databases live only in those containers, so a
-finished run leaves nothing behind.
+reports every 3 s), so the three report phases drift: the driver can wait for any language to be the
+freshest instance the hub picks for a dead-letter call, and a reset sent at a random moment lands on
+each language in proportion to its reporting rate. Before a dead-letter call the driver waits, for
+at most 75 s (the trains line up every 60 s), until the target's report leads every other by 1.5 s
+and no other instance is due to report within 300 ms, predicting each next report from its
+language's period, so no report arrives between the check and the hub's pick. `run.sh` stops every
+container and anonymous volume it started; the topics, streams and databases live only in those
+containers, so a finished run leaves nothing behind.
 
 ## Known limits
 
-- **Kotlin and Rust in the stores profile.** Their store-interop services do not exist yet: level 4
-  supports `LANGUAGES=go,python`, and levels 2 and 3 `LANGUAGES=go,python,typescript`, and the profile
-  refuses any other language set instead of skipping scenarios. The follow-up is one probe per language
+- **Kotlin and Rust in the stores profile.** Their store-interop services do not exist yet: every
+  level supports `LANGUAGES=go,python,typescript`, and the profile refuses any other language set
+  instead of skipping scenarios. The follow-up is one probe per language
   (the same commands, `interop-<family>` processor and subscription, an `images/store-<lang>` image),
   `KOTLIN_REF`/`RUST_REF` and their `_SRC` variants, and a language list in `languages_for()` for the
   level they prove. The partition count follows the language list, and the level-4 scenarios keep
-  their two-language shape. The saga records on SQL and MongoDB use the same layouts those libraries
-  implement; the cross-language saga run is Go/Python until their store-interop services exist.
+  their pairings, with each new language added to the roles as TypeScript was. The saga records on
+  SQL and MongoDB use the same layouts those libraries implement.
 - **A level-2 or level-3 language in a level-4 run.** The level-4 scenarios are cross-language (the hub
   pauses and resets every instance of a processor, and a saga continues across languages), so they run
   only in the level-4 language set. A level-2 library joins through `--stores-level 2`, where the eight
@@ -321,3 +368,6 @@ consumer in the processor `interop-<family>`. Kotlin and Rust have no such probe
 the follow-up named above. The driver's partition count is the number of languages of the run, and the
 harness creates that many partitions in `kafka-init` and the RabbitMQ topology; a new language also
 needs its `_REF`/`_SRC` pair in `compose.yaml` (or `compose.level2.yaml`).
+
+A level-4 run takes longer than the others: the reset coverage takes three to 40 resets of about
+20 s each, and the saga roles retry over fresh sagas until each language has taken its role.

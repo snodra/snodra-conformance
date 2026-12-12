@@ -13,7 +13,7 @@
 //!    on each of those three stores.
 //!
 //! `--stores-level 4` (the default) runs all of them and then the hub's control plane and the
-//! cross-language sagas over Go and Python. `--stores-level 2` runs scenarios 1 to 4 over the
+//! cross-language sagas over Go, Python and TypeScript. `--stores-level 2` runs scenarios 1 to 4 over the
 //! languages that claim level 2 (`go,python,typescript`): the level-3 control scenarios and the
 //! level-4 saga scenarios are skipped, because a level-2 library has no processor control, no dead
 //! letters and no sagas. `--stores-level 3` runs scenarios 1 to 4 over the same three languages and
@@ -46,9 +46,9 @@ const SERVICE: &str = "store-interop";
 const FAMILIES: [&str; 5] = ["kafka", "rabbitmq", "postgres", "mysql", "mongo"];
 /// The families whose message store both languages share.
 const SHARED: [&str; 3] = ["postgres", "mysql", "mongo"];
-/// The languages the level-4 profile supports: the ones with the level-3 control and level-4 saga
-/// commands.
-const LEVEL4_LANGUAGES: [&str; 2] = ["go", "python"];
+/// The languages the level-4 profile runs: the ones whose probes carry the level-3 control and the
+/// level-4 saga commands.
+const LEVEL4_LANGUAGES: [&str; 3] = ["go", "python", "typescript"];
 /// The languages the level-2 subset supports: one probe per language, one partition each.
 const LEVEL2_LANGUAGES: [&str; 3] = ["go", "python", "typescript"];
 /// The languages the level-3 subset supports: the level-2 ones, which all carry the control
@@ -61,12 +61,41 @@ const EVENT_TYPE: &str = "orders.OrderPlaced";
 /// directions and each language alone), retry-all and discard, the event-store dead-letter mode,
 /// and a reset the hub refuses for the missing capability.
 const L3_SCENARIOS: usize = 13;
-/// The cross-language saga scenarios after the control ones: two continuations, the dispatch
-/// lease, the deadline and the local command-failure notice.
-const SAGA_SCENARIOS: usize = 5;
-/// The freshness lead a reset's executor must hold before the hub will target it at level 4: the
-/// two trains there tick 5 s apart, so a 2.5 s lead is reached on every cycle.
-const LEVEL4_RESET_LEAD_MS: i64 = 2_500;
+/// The level-4 control scenarios: level 3's, with every Go/Python pairing kept and TypeScript
+/// added to them: status, hub pause, four cross pauses, the reset coverage (one per language),
+/// seven dead-letter retries, retry-all and discard, the event-store dead-letter mode and the
+/// refused reset. With the saga ones, a level-4 run is 5 + 3 + 19 + 12 = 39 scenarios (measured).
+const L4_CONTROL_SCENARIOS: usize = 19;
+/// The cross-language saga scenarios after the control ones: four continuations, three dispatch
+/// leases, three deadlines and two local command-failure notices.
+const SAGA_SCENARIOS: usize = 12;
+/// The most resets the level-4 coverage runs before it fails: each of go, python and TypeScript
+/// must execute at least one. The hub executes a reset on the instance with the freshest status
+/// report, so the coverage sends each reset at a moment independent of the reports (every instance
+/// reports PAUSED, then a uniformly random 0-5 s delay, see `RESET_DELAY_MAX`), and each language
+/// then executes in proportion to its reporting rate. Measured over 75 such resets in one run (25
+/// on each of postgres, mysql and mongo, three trains at go 5 s, python 4 s, TypeScript 3 s): go
+/// 19 (0.253), python 29 (0.387), TypeScript 27 (0.360). The trains' phases are fixed per run when
+/// the probes start, and they move each language's share: over 4 000 simulated phase sets, Go's
+/// share has a 5th percentile of 0.16 (minimum 0.11). The chance that some language executes none
+/// in B resets is at most the sum of (1 - p)^B over the languages, dominated by Go: at p = 0.16,
+/// 0.0152 at B = 24 and 0.00094 at B = 40, under 0.1 % per run (0.0095 at the 0.11 minimum). Each
+/// reset took 11.9-20.2 s (median 15.9 s), so the worst case is about 13.5 minutes; the loop stops
+/// as soon as every language has executed one, typically within a few resets.
+const LEVEL4_RESET_BOUND: usize = 40;
+/// The families the level-4 reset coverage rotates over: the shared stores, where every language
+/// has an instance the hub can pick (RabbitMQ declares no replay, and Kafka's markers live in
+/// each instance's memory).
+const LEVEL4_RESET_FAMILIES: [&str; 3] = ["postgres", "mysql", "mongo"];
+/// The longest random delay before a level-4 reset: one full period of the slowest status train
+/// (go's 5 s), so the request lands at a moment independent of every train's phase.
+const RESET_DELAY_MAX: Duration = Duration::from_secs(5);
+
+/// A delay drawn uniformly from 0 to `max`, at millisecond resolution.
+fn random_delay(max: Duration) -> Duration {
+    let span = max.as_millis().max(1) + 1;
+    Duration::from_millis((uuid::Uuid::new_v4().as_u128() % span) as u64)
+}
 
 /// The languages a run of `level` proves, in the order the summary names them.
 fn languages_for(level: u8) -> &'static [&'static str] {
@@ -85,15 +114,14 @@ pub struct StoresArgs {
     /// The hub's dashboard API (host:port); the harness passes the HTTP port it published
     #[arg(long)]
     hub_api: String,
-    /// The languages that must be registered, comma-separated (`go,python`, or
-    /// `go,python,typescript` at level 2 or 3)
+    /// The languages that must be registered, comma-separated (`go,python,typescript`)
     #[arg(long, value_delimiter = ',')]
     languages: Vec<String>,
     /// The run token the harness generated; every source and database name carries it
     #[arg(long)]
     run: String,
     /// The feature level the run proves: 2 (the level-2 subset, three languages), 3 (the level-3
-    /// subset, the same languages with the control scenarios) or 4 (every scenario, Go and Python)
+    /// subset, the same languages with the control scenarios) or 4 (every scenario, the same languages)
     #[arg(long, default_value_t = 4)]
     stores_level: u8,
     /// Accepted because the harness passes it to both profiles; every scenario of the stores
@@ -465,8 +493,8 @@ pub async fn run(args: &StoresArgs) -> Res<()> {
             // Three status trains (go 5 s, python 4 s, TypeScript 3 s) make freshness-based
             // executor targeting unreliable: let the hub pick the executor and verify the reset's
             // correctness; `language` is recorded in the ok line for observability only.
-            let line =
-                reset_scenario(&api, &peer, &keys, &languages, family, language, None).await?;
+            let (line, _) =
+                reset_scenario(&api, &peer, &keys, &languages, family, language, false).await?;
             println!("ok   reset: {line}");
             scenarios += 1;
         }
@@ -528,40 +556,40 @@ pub async fn run(args: &StoresArgs) -> Res<()> {
     println!("ok   pause: {line}");
     scenarios += 1;
 
-    let line = cross_pause_scenario(
-        &api, &peer, &keys, &languages, &args.run, partitions, "mysql", "go", "python",
-    )
-    .await?;
-    println!("ok   pause: {line}");
-    scenarios += 1;
-
-    let line = cross_pause_scenario(
-        &api, &peer, &keys, &languages, &args.run, partitions, "mongo", "python", "go",
-    )
-    .await?;
-    println!("ok   pause: {line}");
-    scenarios += 1;
-
-    for (family, language) in [("postgres", "go"), ("mysql", "python")] {
-        let line = reset_scenario(
-            &api,
-            &peer,
-            &keys,
-            &languages,
-            family,
-            language,
-            Some(LEVEL4_RESET_LEAD_MS),
+    // Every Go/Python pairing stays; TypeScript adds the level-3 pairings, as writer and observer.
+    for (family, writer, observer) in [
+        ("mysql", "go", "python"),
+        ("mongo", "python", "go"),
+        ("mysql", "go", "typescript"),
+        ("mongo", "typescript", "python"),
+    ] {
+        let line = cross_pause_scenario(
+            &api, &peer, &keys, &languages, &args.run, partitions, family, writer, observer,
         )
         .await?;
+        println!("ok   pause: {line}");
+        scenarios += 1;
+    }
+
+    // The hub picks each reset's executor by the freshness of the status reports, which three
+    // trains make a matter of chance: every reset's effects are verified, and each language must
+    // execute at least one within LEVEL4_RESET_BOUND resets. One line per language, so the count
+    // does not depend on how many resets it took.
+    let (lines, record) = reset_coverage(&api, &peer, &keys, &languages).await?;
+    for line in lines {
         println!("ok   reset: {line}");
         scenarios += 1;
     }
+    println!("ok   reset coverage: {record}");
 
     for (family, park, retry, tag) in [
         ("postgres", "go", "python", "cross"),
         ("mongo", "python", "go", "cross-reverse"),
         ("mysql", "go", "go", "go"),
         ("mongo", "python", "python", "python"),
+        ("postgres", "go", "typescript", "cross-ts"),
+        ("mongo", "typescript", "python", "cross-ts-reverse"),
+        ("mysql", "typescript", "typescript", "typescript"),
     ] {
         let line = dead_letter_scenario(
             &api, &peer, &keys, &languages, family, park, retry, &args.run, partitions, tag,
@@ -589,7 +617,7 @@ pub async fn run(args: &StoresArgs) -> Res<()> {
     }
 
     println!("ok   names: {}", names_line(&args.run));
-    let expected = FAMILIES.len() + SHARED.len() + L3_SCENARIOS + SAGA_SCENARIOS;
+    let expected = FAMILIES.len() + SHARED.len() + L4_CONTROL_SCENARIOS + SAGA_SCENARIOS;
     if scenarios != expected {
         return Err(format!(
             "{} of {expected} scenarios ran; the stores profile requires every one",
@@ -893,9 +921,12 @@ pub(crate) async fn ready(
     let event_keys = partition_keys(family, run, partitions);
     let publisher = instance(&languages[0], family);
     let mut last = String::from("no probe event was delivered");
+    // Fresh ids on every call: a reset replays the earlier probes, and a rebalance after it may
+    // move a partition, so an id an earlier call used could name its old owner.
+    let call = uuid::Uuid::new_v4().simple().to_string();
     for attempt in 0..30 {
         let ids: Vec<String> = (0..partitions)
-            .map(|partition| format!("ready-{run}-{family}-{attempt}-{partition}"))
+            .map(|partition| format!("ready-{run}-{family}-{call}-{attempt}-{partition}"))
             .collect();
         publish_raw(
             peer,
@@ -1318,7 +1349,7 @@ async fn pause_scenario(
     })
     .await?;
     Ok(format!(
-        "the hub paused {processor} on both instances ({} acknowledged) and resume delivered the events published while paused",
+        "the hub paused {processor} on every instance ({} acknowledged) and resume delivered the events published while paused",
         report.acknowledged
     ))
 }
@@ -1350,9 +1381,10 @@ async fn cross_pause_scenario(
         run,
         partitions,
         &partition,
-        &format!("cross-pause-{writer}"),
+        &format!("cross-pause-{writer}-{observer}"),
     )?;
-    let id = format!("cross-pause-{run}-{writer}");
+    // The observer is in the id: a run pauses one family more than once from the same writer.
+    let id = format!("cross-pause-{run}-{writer}-{observer}");
 
     let reply = control_set(
         peer,
@@ -1449,8 +1481,61 @@ async fn cross_pause_scenario(
     ))
 }
 
-/// The hub's leased reset on `language`'s instance: pause, reset to earliest, the status's replay
-/// flags and positions, resume, and the handlers' counts (the opt-out handler does not run again).
+/// Resets until each language has executed one, at most LEVEL4_RESET_BOUND times, rotating over
+/// LEVEL4_RESET_FAMILIES; every reset is verified by `reset_scenario`. Returns one line per
+/// language, naming the reset it executed, and the record of the run: how many resets the
+/// coverage took and the executors in order (not a scenario, so the count stays fixed).
+async fn reset_coverage(
+    api: &Api,
+    peer: &Peer,
+    keys: &BTreeMap<String, String>,
+    languages: &[String],
+) -> Res<(Vec<String>, String)> {
+    let mut executed: BTreeMap<String, String> = BTreeMap::new();
+    let mut seen: Vec<String> = Vec::new();
+    for attempt in 0..LEVEL4_RESET_BOUND {
+        let family = LEVEL4_RESET_FAMILIES[attempt % LEVEL4_RESET_FAMILIES.len()];
+        let (line, executor) =
+            reset_scenario(api, peer, keys, languages, family, &languages[0], true).await?;
+        let language = languages
+            .iter()
+            .find(|language| instance(language, family) == executor)
+            .ok_or_else(|| {
+                format!("the reset's executor {executor} is no language's {family} instance")
+            })?;
+        seen.push(executor.clone());
+        executed
+            .entry(language.clone())
+            .or_insert_with(|| format!("reset {} of the run: {line}", attempt + 1));
+        if executed.len() == languages.len() {
+            let resets = attempt + 1;
+            let lines = languages
+                .iter()
+                .map(|language| format!("{language} executed {}", executed[language]))
+                .collect();
+            let record = format!(
+                "each language executed a reset within {resets} of at most {LEVEL4_RESET_BOUND} resets (executors {})",
+                seen.join(", ")
+            );
+            return Ok((lines, record));
+        }
+    }
+    let missing: Vec<&str> = languages
+        .iter()
+        .filter(|language| !executed.contains_key(*language))
+        .map(String::as_str)
+        .collect();
+    Err(format!(
+        "{} executed no reset within {LEVEL4_RESET_BOUND} resets; the executors seen were {seen:?}",
+        missing.join(" and ")
+    ))
+}
+
+/// The hub's leased reset of `family`'s processor on the executor the hub picks: pause, reset to
+/// earliest, the status's replay flags and positions, resume, and the handlers' counts (the
+/// opt-out handler does not run again). `language` names the fallback executor when the report
+/// names none. Returns the line and the executor.
+#[allow(clippy::too_many_arguments)] // the scenario's inputs, all named at the call site
 async fn reset_scenario(
     api: &Api,
     peer: &Peer,
@@ -1458,12 +1543,11 @@ async fn reset_scenario(
     languages: &[String],
     family: &str,
     language: &str,
-    // When Some, waits for `instance(language, family)` to hold this freshness lead and asserts it
-    // executed the reset. When None, lets the hub pick any executor; `language` names the preferred
-    // language for the ok line and is not asserted. Use None when more than two status trains make
-    // a reliable freshness lead structurally impossible (the level-3 three-train case).
-    lead_ms: Option<i64>,
-) -> Res<String> {
+    // When true, the reset is sent at a moment independent of any status report (see
+    // LEVEL4_RESET_BOUND): after every instance reported PAUSED, and a random delay later. Level 3
+    // passes false and sends it once the aggregate turns PAUSED; both let the hub pick.
+    independent: bool,
+) -> Res<(String, String)> {
     let processor = processor_name(family);
     let preferred_executor = instance(language, family);
     let expected: BTreeSet<String> = languages
@@ -1480,19 +1564,21 @@ async fn reset_scenario(
         p.state == "PAUSED"
     })
     .await?;
-
-    if let Some(lead) = lead_ms {
-        api.wait_freshest(
-            &processor,
-            &preferred_executor,
-            lead,
-            Duration::from_secs(30),
-        )
-        .await?;
+    if independent {
+        // The hub's aggregate is PAUSED once one instance reports it; wait for every one.
+        wait_processor(api, &processor, Duration::from_secs(15), |p| {
+            p.instances.len() == expected.len()
+                && p.instances
+                    .iter()
+                    .all(|i| expected.contains(&i.instance_id) && i.report.state == "PAUSED")
+        })
+        .await
+        .map_err(|e| format!("waiting for every instance to report PAUSED: {e}"))?;
     }
+
     let before = states(peer, keys, languages, family, &[]).await?;
-    // When no specific executor is targeted, check that ALL instances have non-zero opted_out
-    // so the post-replay assertion is never vacuous regardless of which one executes.
+    // Every instance must have a non-zero opt-out count, so the post-replay assertion is never
+    // vacuous whichever one executes.
     if before.iter().any(|s| s.opted_out == 0) {
         let counts: Vec<_> = before.iter().map(|s| (&s.instance, s.opted_out)).collect();
         return Err(format!(
@@ -1500,16 +1586,12 @@ async fn reset_scenario(
         ));
     }
 
+    if independent {
+        tokio::time::sleep(random_delay(RESET_DELAY_MAX)).await;
+    }
     let (status, reset, body) = api.reset(&processor, json!("earliest")).await?;
     if status != 200 {
         return Err(format!("POST reset {processor}: {status} {body}"));
-    }
-    // When a specific executor was targeted, assert it was chosen; otherwise accept any.
-    if lead_ms.is_some() && reset.executed_by.as_deref() != Some(preferred_executor.as_str()) {
-        return Err(format!(
-            "the hub's reset report names executor {:?}, expected {preferred_executor}: {body}",
-            reset.executed_by
-        ));
     }
     if reset.outcome != "ok"
         || !reset.replay
@@ -1521,7 +1603,7 @@ async fn reset_scenario(
             "the hub's reset report is not the expected one: {body}"
         ));
     }
-    // The actual executor (may differ from preferred_executor when lead_ms is None).
+    // The executor the hub picked.
     let executor = reset
         .executed_by
         .clone()
@@ -1566,6 +1648,14 @@ async fn reset_scenario(
                         .segments
                         .iter()
                         .any(|segment| !segment.replay_until.is_empty())
+                    // Also wait for the executor's status to report each range's committed
+                    // position: a segment assigned again by the reset may report none until the
+                    // instance's next refresh. The check below still requires it.
+                    && reset.ranges.iter().all(|range| {
+                        i.report.segments.iter().all(|segment| {
+                            segment.segment != range.segment || segment.committed == range.from
+                        })
+                    })
             })
             && reset.ranges.iter().all(|range| {
                 p.instances.iter().any(|instance| {
@@ -1664,7 +1754,7 @@ async fn reset_scenario(
             ));
         }
     }
-    Ok(format!(
+    let line = format!(
         "the hub executed a paused reset of {processor} on {executor} ({} ranges, {} markers deleted, {} handler), replayed {} until {} after resume, and the opt-out handler did not run again",
         reset.ranges.len(),
         reset.markers_deleted,
@@ -1676,7 +1766,8 @@ async fn reset_scenario(
             .map(|range| format!("{}:{}..{}", range.segment, range.from, range.until))
             .collect::<Vec<_>>()
             .join(", ")
-    ))
+    );
+    Ok((line, executor))
 }
 
 /// A dead letter parked by `park` is retried by `retry` through the hub: the letter's process,
@@ -1737,7 +1828,9 @@ async fn dead_letter_scenario(
     )
     .await?;
     let retried = instance(retry, family);
-    api.wait_freshest(&processor, &retried, 1_500, Duration::from_secs(30))
+    // Three status trains (5, 4 and 3 s) line up every 60 s, and a 1.5 s lead for a given
+    // instance opens within that cycle for every phase: the wait spans it with a margin.
+    api.wait_freshest(&processor, &retried, 1_500, Duration::from_secs(75))
         .await?;
     let (status, report, body) = api.retry(&processor, &letter.id).await?;
     if status != 200 || report.result != "Retried" || report.instance_id != retried {
@@ -2495,10 +2588,16 @@ mod tests {
     fn each_level_names_the_languages_it_proves() {
         assert_eq!(languages_for(2), ["go", "python", "typescript"]);
         assert_eq!(languages_for(3), ["go", "python", "typescript"]);
-        assert_eq!(languages_for(4), ["go", "python"]);
+        assert_eq!(languages_for(4), ["go", "python", "typescript"]);
         assert_eq!(languages_for(2).len(), 3);
         assert_eq!(languages_for(3).len(), 3);
-        assert_eq!(languages_for(4).len(), 2);
+        assert_eq!(languages_for(4).len(), 3);
+        assert_eq!(FAMILIES.len() + SHARED.len(), 8);
+        assert_eq!(FAMILIES.len() + SHARED.len() + L3_SCENARIOS, 21);
+        assert_eq!(
+            FAMILIES.len() + SHARED.len() + L4_CONTROL_SCENARIOS + SAGA_SCENARIOS,
+            39
+        );
     }
 
     #[test]

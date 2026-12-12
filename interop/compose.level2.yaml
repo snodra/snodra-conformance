@@ -1,10 +1,9 @@
-# The stores profile's level-2 subset (`interop/run.sh --profile stores --stores-level 2`): it adds
+# The stores profile's TypeScript overlay, named after the level-2 subset that introduced it: it adds
 # the TypeScript probe and replaces the Python RabbitMQ topology init with the TypeScript image's
-# one-shot topology mode. The subset runs one partition per language (three), so every language owns
-# one and consumes what the others publish; `run.sh` selects this file and sets INTEROP_PARTITIONS.
-# The level-3 subset (`--stores-level 3`) uses the same three probes and partitions and adds the
-# control scenarios. The level-4 run (Go and Python) keeps compose.yaml's Python init and two
-# partitions.
+# one-shot topology mode. Every level (`interop/run.sh --profile stores --stores-level 2`, 3 or 4)
+# runs the three probes on one partition per language (three), so every language owns one and
+# consumes what the others publish; `run.sh` selects this file at every level and sets
+# INTEROP_PARTITIONS.
 services:
   rabbitmq-init:
     build:
