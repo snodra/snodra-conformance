@@ -96,8 +96,8 @@ It has three levels:
   (`LANGUAGES=go,python,typescript`), and then drives the hub's **processor control plane** and the
   cross-language **sagas** against the three services. Every Go/Python pairing of the control and
   saga scenarios is kept, and TypeScript is added to each role (see "TypeScript at level 4" below).
-  Running TypeScript's probe here does not make TypeScript a level-4 claim: the library publishes
-  level 3, and its level-4 runtime is implemented on `main` but not yet released.
+  TypeScript claims level 4 as of 0.4.0, and this level-4 run is part of the evidence for that
+  claim.
 - **Level 3 (`--stores-level 3`)** runs scenarios 1 to 4 and then the thirteen control scenarios
   (5 to 16 below) over Go, Python and TypeScript (`LANGUAGES=go,python,typescript`), with TypeScript
   in the cross-language pairs. A level-3 library has processor status, the control plane and dead
