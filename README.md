@@ -143,9 +143,9 @@ release is edited, not duplicated. **Re-run all jobs** on a run that released do
 `main` has moved to its release commit. If the failure needs a change to the code, that version is never
 finished: the next `fix` releases the next patch.
 
-The checks run against the hub image pinned in `.github/workflows/ci.yml` (0.8.0). The tests start the image named by `SNODRA_SERVER_IMAGE` (default `snodra-server:dev`, which CI
+The checks run against the hub image pinned in `.github/workflows/ci.yml` (0.11.1). The tests start the image named by `SNODRA_SERVER_IMAGE` (default `snodra-server:dev`, which CI
 tags from the pulled image); a local run names the release explicitly:
-`SNODRA_SERVER_IMAGE=snodra/snodra-server:0.8.0 cargo test --workspace --all-features -- --test-threads=1`. The repository variable
+`SNODRA_SERVER_IMAGE=snodra/snodra-server:0.11.1 cargo test --workspace --all-features -- --test-threads=1`. The repository variable
 `SNODRA_SERVER_VERSION`, when set, overrides it.
 
 ## License
