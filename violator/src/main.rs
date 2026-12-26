@@ -48,6 +48,9 @@ fn now_ms() -> i64 {
 
 type Out = mpsc::Sender<ClientMessage>;
 
+/// How many hub notices `conformance.View` lists at most (the newest), as the contract says.
+const NOTICES_KEPT: usize = 16;
+
 /// One hub: its current stream (generation, sender), what it acknowledged.
 struct Conn {
     addr: String,
@@ -729,7 +732,7 @@ async fn one_stream(st: &Arc<State>, i: usize, attempt: u32) -> bool {
                             _ => "unknown",
                         };
                         let mut notices = st.notices.lock().unwrap();
-                        if notices.len() == 16 {
+                        if notices.len() == NOTICES_KEPT {
                             notices.remove(0);
                         }
                         notices.push(json!({ "kind": kind, "type": n.r#type, "payloadVersion": n.payload_version,
