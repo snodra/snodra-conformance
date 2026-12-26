@@ -1828,7 +1828,11 @@ version = "0.33.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c1f1a6ac9c875a4941e4c7c085b61e8f4daa326de03b4701768c3491a6ad9ee"
 dependencies = [
+ "futures-core",
+ "futures-sink",
  "js-sys",
+ "pin-project-lite",
+ "thiserror",
 ]
 
 [[package]]
@@ -3009,9 +3013,9 @@ dependencies = [
 
 [[package]]
 name = "snodra-messaging"
-version = "0.12.0"
+version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d5a45dee532b40277ef28416ba4d1bc60f49809c1bf08125e4ff397339bcab9"
+checksum = "d2c87baa13384aa0be9875270902988b039ee4f713c0e32123acce2ae5df48c3"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3041,9 +3045,9 @@ dependencies = [
 
 [[package]]
 name = "snodra-messaging-macros"
-version = "0.12.0"
+version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3410951c41baaf5222cd23acc6c048cd4b422857756eb749d93203733a299ca8"
+checksum = "b3ad65601932d1e0237daef23a9c37498706c685373b2a95d7403ed961029f27"
 dependencies = [
  "proc-macro2",
  "quote",

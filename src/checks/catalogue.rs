@@ -1,7 +1,7 @@
 //! Message contracts: what a `Register` declares (`Register.contracts`), the versions on requests,
 //! the empty `Register` of a drain, the refusal of a contract, and what a hub with its schema
 //! catalogue on shows of it all (the rules of
-//! <https://snodra.damoreira.com/docs/library-authors/contracts/>).
+//! <https://snodra.damoreira.com/docs/library-authors/contracts/>), and the hub's notices about them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -16,7 +16,7 @@ use super::{CheckResult, OrFail, Problem, Run, SutRef, ensure, ms, requests_of, 
 use crate::catalogue::{self, Live};
 use crate::fake_hub::{FakeHub, Session};
 use crate::peer::{self, Peer, Registration};
-use crate::proto::{ContractKind, Register, Request, RequestMode};
+use crate::proto::{ContractKind, NoticeKind, Register, Request, RequestMode};
 use crate::wire;
 
 const SCHEMA_VERSION: &str = "snodra-schema-version";
@@ -734,5 +734,179 @@ pub async fn catalogue(run: Run) -> CheckResult {
         "Catalog.List shows all {} types of instance {} under service {service}, with kind, versions, shared flag and a payload and a response schema each, as the Register declared them; the hub's subscription flag agrees for {checked} query types; {VERSIONED} live at (payload 2, response 3) and reached through the hub by its version headers",
         handled.len(),
         spec.instance
+    ))
+}
+
+/// One notice the fake hub sends in `L1-NOTICE`: the raw kind, the contract, and the kind the
+/// service must report for it.
+struct SentNotice {
+    kind: i32,
+    expected: &'static str,
+    type_name: &'static str,
+    payload_version: u32,
+    response_version: u32,
+    event: bool,
+    message: &'static str,
+}
+
+/// 2027-01-31T00:00:00Z: the retirement date of the deprecated contract.
+const RETIRE_AT_MS: i64 = 1_801_353_600_000;
+
+/// What the fake hub sends: a deprecated notice, the same again (the library logs it once but
+/// passes on every one), an incompatible event contract, and a kind this hub.proto does not define.
+fn notices_sent() -> Vec<SentNotice> {
+    let deprecated = || SentNotice {
+        kind: NoticeKind::Deprecated as i32,
+        expected: "deprecated",
+        type_name: "conformance.Echo",
+        payload_version: 1,
+        response_version: 1,
+        event: false,
+        message: "conformance: conformance.Echo (1, 1) is deprecated; send conformance.EchoQuery",
+    };
+    vec![
+        deprecated(),
+        deprecated(),
+        SentNotice {
+            kind: NoticeKind::Incompatible as i32,
+            expected: "incompatible",
+            type_name: "conformance.runner.Changed",
+            payload_version: 2,
+            response_version: 0,
+            event: true,
+            message: "conformance: event conformance.runner.Changed v2 breaks the backward compatibility policy of its type",
+        },
+        SentNotice {
+            kind: 99,
+            expected: "unknown",
+            type_name: "conformance.EchoQuery",
+            payload_version: 1,
+            response_version: 1,
+            event: false,
+            message: "conformance: a kind of notice a later hub may send",
+        },
+    ]
+}
+
+/// How long the service has to list the notices in `conformance.View`.
+const NOTICES_WITHIN: Duration = Duration::from_secs(5);
+
+pub async fn notice(run: Run) -> CheckResult {
+    let rig = run.on_fake(|_| {}).await?;
+    let s = Arc::clone(&rig.session);
+    // Up and serving: conformance.View answered, and its `notices` is required.
+    let before = up(&rig.sut, "conformance.View was not answered", async {
+        for _ in 0..20 {
+            if let Ok(v) = s.query("conformance.View", json!({})).await
+                && v["hubIds"].as_array().is_some_and(|h| !h.is_empty())
+            {
+                return Some(v);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        None
+    })
+    .await?;
+    let Some(listed) = before["notices"].as_array() else {
+        return Err(Problem::Fail(format!(
+            "conformance.View has no notices array (the contract requires it: the hub notices the instance received, oldest first): {before}"
+        )));
+    };
+    ensure!(
+        listed.is_empty(),
+        "conformance.View lists {} notices before the hub sent any: {before}",
+        listed.len()
+    );
+    let sent = notices_sent();
+    for n in &sent {
+        let delivered = s.notice(
+            n.kind,
+            crate::proto::Notice {
+                kind: 0,
+                r#type: n.type_name.into(),
+                payload_version: n.payload_version,
+                response_version: n.response_version,
+                event: n.event,
+                message: n.message.into(),
+                retire_at_ms: if n.expected == "deprecated" {
+                    RETIRE_AT_MS
+                } else {
+                    0
+                },
+            },
+        );
+        ensure!(delivered, "the stream closed before the notices were sent");
+    }
+    let started = Instant::now();
+    let mut last = Value::Null;
+    let mut seen: Vec<Value> = Vec::new();
+    while started.elapsed() < NOTICES_WITHIN {
+        if let Ok(v) = s.query("conformance.View", json!({})).await {
+            seen = v["notices"].as_array().cloned().unwrap_or_default();
+            last = v;
+            if seen.len() >= sent.len() {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    ensure!(
+        last["notices"].is_array(),
+        "conformance.View has no notices array after the hub sent {} notices: {last}",
+        sent.len()
+    );
+    ensure!(
+        seen.len() == sent.len(),
+        "conformance.View lists {} notices {} ms after the hub sent {} (a deprecated one, the same again, an incompatible event contract, a kind 99): {}",
+        seen.len(),
+        ms(started.elapsed()),
+        sent.len(),
+        Value::Array(seen.clone())
+    );
+    let mut wrong = Vec::new();
+    for (i, (got, want)) in seen.iter().zip(&sent).enumerate() {
+        let expected = json!({
+            "kind": want.expected,
+            "type": want.type_name,
+            "payloadVersion": want.payload_version,
+            "responseVersion": want.response_version,
+            "event": want.event,
+            "message": want.message,
+        });
+        let fields = [
+            "kind",
+            "type",
+            "payloadVersion",
+            "responseVersion",
+            "event",
+            "message",
+        ];
+        if fields.iter().any(|f| got[*f] != expected[*f]) {
+            wrong.push(format!("notice {}: {got} (expected {expected})", i + 1));
+        }
+    }
+    ensure!(
+        wrong.is_empty(),
+        "conformance.View lists the notices otherwise than the hub sent them (a kind the library does not know is \"unknown\"; oldest first): {}",
+        wrong.join("; ")
+    );
+    let echoed = s
+        .command("conformance.Echo", json!({ "after": "notices" }))
+        .await
+        .or_fail("a conformance.Echo sent after the notices was not answered")?;
+    ensure!(
+        echoed["payload"] == json!({ "after": "notices" }),
+        "conformance.Echo after the notices answered {echoed}"
+    );
+    ensure!(
+        !s.is_closed() && rig.fake.sessions().len() == 1,
+        "the notices cost the stream: it is {}, and the fake hub saw {} streams (a notice is informational: the instance keeps its stream)",
+        if s.is_closed() { "closed" } else { "open" },
+        rig.fake.sessions().len()
+    );
+    Ok(format!(
+        "{} notices (deprecated with a retirement date, the same again, incompatible for an event contract, kind 99) listed by conformance.View within {} ms as deprecated, deprecated, incompatible, unknown with their contracts and messages; a conformance.Echo after them answered on the same stream",
+        sent.len(),
+        ms(started.elapsed())
     ))
 }

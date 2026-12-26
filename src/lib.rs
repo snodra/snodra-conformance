@@ -22,6 +22,6 @@ pub mod sut;
 pub mod wire;
 
 /// The version of the conformance contract the runner checks (`docs/contract.md`).
-pub const CONFORMANCE_VERSION: u32 = 2;
+pub const CONFORMANCE_VERSION: u32 = 3;
 /// The runner's own version.
 pub const RUNNER_VERSION: &str = env!("CARGO_PKG_VERSION");

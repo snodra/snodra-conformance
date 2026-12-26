@@ -13,11 +13,13 @@ the protocol; this page adds only what the conformance service must do on top of
 
 ## Versions
 
-The contract has a version, `2`; the runner prints the version it checks and its own. A change that a conformance
+The contract has a version, `3`; the runner prints the version it checks and its own. A change that a conformance
 service written for the current version would fail is a new contract version: a type or a field the service must
 handle, a changed behaviour or answer, a renamed variable. Adding a check that uses only what the service already
 does, tightening a check to the rule it proves, or an optional field is a new runner version only.
 
+- **Version 3** adds the hub's notices: `conformance.View` answers `notices` too, the notices the service's callback
+  received (required). A service of version 2 fails `L1-NOTICE`, and nothing else.
 - **Version 2** adds [message contracts](https://snodra.damoreira.com/docs/library-authors/contracts/) to level 1: the
   service declares a contract for every type it serves, and sends the two version headers on every request. It
   handles one more type, `conformance.Versioned`, and `conformance.Send` takes one more target, `versioned`. A
@@ -106,7 +108,7 @@ error (the runner keeps them per instance), and stops on SIGTERM within 5 s. It 
 | `conformance.Emit` | command, unary | emits each of `values` to every `conformance.Watch` of `topic` this instance serves, then completes them (`complete`) or fails them (`fail`, a message); answers `{}` |
 | `conformance.Send` | command, unary | sends a request through the library ([below](#conformancesend)) |
 | `conformance.Outcome` | query, unary | the outcome of an asynchronous `conformance.Send`, waiting up to `waitMs`; `{pending: true}` when it is not over, `{unknownOp}` for an id it does not know |
-| `conformance.View` | query, unary | `{service, instanceId, hubIds, lastRejection, subscriptionsServed, retry}`: the hub ids the instance counts as registered (acknowledged), the latest `Register` refusal the library exposes, the subscriptions it serves, whether a retry policy applies to its sends (required: an absent `retry` fails `L1-RETRY` as a contract violation) |
+| `conformance.View` | query, unary | `{service, instanceId, hubIds, lastRejection, subscriptionsServed, retry, notices}`: the hub ids the instance counts as registered (acknowledged), the latest `Register` refusal the library exposes, the subscriptions it serves, whether a retry policy applies to its sends (required: an absent `retry` fails `L1-RETRY` as a contract violation), the hub notices it received (`ServerMessage.notice`), oldest first, the newest 16 at most, each `{kind, type, payloadVersion, responseVersion, event, message}` with `kind` `deprecated`, `incompatible` or `unknown` (required: an absent `notices` fails `L1-NOTICE` as a contract violation) |
 
 `conformance.View.lastRejection` may come from any means the library offers to expose a refusal: an API, or its log.
 The official libraries expose it through an API: Kotlin `com.damoreira.snodra.messaging.hub.HubConnections.latestRejection`
@@ -114,6 +116,10 @@ The official libraries expose it through an API: Kotlin `com.damoreira.snodra.me
 reference service of this repository, `reference-service/`), Go `snodra.App.Rejection()` (read by the Go conformance
 service) and Python `snodra.App.rejection` (read by the Python conformance service). A library that exposes refusals
 nowhere fails `L1-REJECTION`.
+
+`conformance.View.notices` is fed by the library's notice callback, as an application would see the notices: Kotlin a
+`com.damoreira.snodra.messaging.hub.HubNoticeListener` bean, Rust `SnodraMessagingBuilder::on_notice` (the reference
+service), Go `snodra.OnNotice`, Python `App(on_notice=...)` and TypeScript `AppOptions.onNotice`.
 
 Everything else is the library's own behaviour: the conformance service writes these handlers the way an application
 would, with the library's API, and never works around the library (no hand-written frames, no error mapping of its
@@ -288,6 +294,7 @@ time bound comes from the rule the check proves, with a tolerance for scheduling
 | `L1-EMPTY-CONTRACTS` | fake | after the first `Register`, SIGTERM: a `Register` that lists no type (the drain) carries no contract and no event contract (snodra-server refuses a contract for a type the `Register` does not list). The runner says when the service wrote no empty `Register` at all, which is allowed |
 | `L1-CONTRACT-REFUSED` | fake | three `Register`s refused with `FAILED_PRECONDITION` (a contract live with another schema): the process keeps running, no two `Register`s come within a second (at most one per second to that hub, at most the 5 s cap), and `conformance.View` exposes the hub's message as the last refusal |
 | `L1-CATALOGUE` | hub | `Catalog.List` of the real hub shows every type the instance handles under the service name, with its kind, a payload and a response schema, and the payload and response versions and the shared flag the `Register` declared (compared with the first `Register` the runner reads off a fake hub); the subscription flag, which the catalogue does not show, is read from the hub's refusal of the wrong mode (a unary request to a subscription type, a subscription to any other query type, both `INVALID_REQUEST`); `conformance.Versioned` live at (payload 2, response 3), and a send to `conformance.Versioned` through the hub (routed by the two headers to exactly that contract) succeeds. Skipped on a hub without a `Catalog` service or with its catalogue off |
+| `L1-NOTICE` | fake | after the ack the fake sends four `Notice`s: `deprecated` for `conformance.Echo` (1, 1) with a retirement date, the same notice again, `incompatible` for an event contract (`event` true, response version 0), and one of kind 99, which hub.proto does not define. Within 5 s `conformance.View.notices` lists four entries in that order, with the kinds `deprecated`, `deprecated`, `incompatible`, `unknown` and each notice's type, versions, event flag and message (a library logs a repeated notice once, but passes every one on); a `conformance.Echo` sent afterwards is answered, and the instance keeps its stream (no new `Register`). An absent `notices` fails the check as a contract violation |
 
 What no check can observe from outside is listed in
 [the conformance page](https://snodra.damoreira.com/docs/library-authors/conformance/#what-the-runner-checks).

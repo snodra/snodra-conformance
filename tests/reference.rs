@@ -10,7 +10,7 @@ mod support;
 use snodra_conformance::report::{Report, Status};
 
 /// Checks the reference service fails at the pinned library, with the reason (none at
-/// snodra-messaging 0.8.0).
+/// snodra-messaging 0.18.1).
 const KNOWN_FAILURES: &[(&str, &str)] = &[];
 
 fn expect(verdicts: &[snodra_conformance::report::Verdict]) -> Vec<String> {
@@ -29,6 +29,14 @@ fn expect(verdicts: &[snodra_conformance::report::Verdict]) -> Vec<String> {
         }
     }
     wrong
+}
+
+/// L1-NOTICE runs on a fake hub only: no Docker.
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_reference_passes_l1_notice() {
+    let verdicts = support::run(&["L1-NOTICE"], &[], Vec::new()).await;
+    let v = support::verdict(&verdicts, "L1-NOTICE");
+    assert_eq!(v.status, Status::Pass, "{}", v.detail);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -46,6 +46,7 @@ const CONTRACTS: &[&str] = &[
     "L1-VERSION-HEADERS",
     "L1-EMPTY-CONTRACTS",
     "L1-CONTRACT-REFUSED",
+    "L1-NOTICE",
 ];
 const CREDENTIALS: &[&str] = &["L1-TOKEN", "L1-JWT", "L1-MTLS", "L1-TLS"];
 const HUBS: &[&str] = &[
@@ -311,6 +312,14 @@ const VIOLATIONS: &[Mutation] = &[
         "tight-refusal",
         "L1-CONTRACT-REFUSED",
         "at most one Register to a hub within a second",
+        CONTRACTS,
+        &[],
+    ),
+    // A service whose conformance.View leaves the hub's notices out: the contract requires them.
+    (
+        "drop-notices",
+        "L1-NOTICE",
+        "has no notices array",
         CONTRACTS,
         &[],
     ),

@@ -22,7 +22,8 @@
         "hubIds",
         "lastRejection",
         "subscriptionsServed",
-        "retry"
+        "retry",
+        "notices"
       ],
       "properties": {
         "service": {
@@ -52,6 +53,48 @@
         "retry": {
           "type": "boolean",
           "description": "required: whether the library applies a retry policy to its sends (configured from CONFORMANCE_RETRY_*); false skips L1-RETRY, an absent value fails it"
+        },
+        "notices": {
+          "type": "array",
+          "maxItems": 16,
+          "description": "required: the hub notices (ServerMessage.notice) this instance received, oldest first, the newest 16 at most; an absent value fails L1-NOTICE",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "type",
+              "payloadVersion",
+              "responseVersion",
+              "event",
+              "message"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "deprecated",
+                  "incompatible",
+                  "unknown"
+                ],
+                "description": "Notice.kind; a value the library does not know is unknown"
+              },
+              "type": {
+                "type": "string"
+              },
+              "payloadVersion": {
+                "type": "integer"
+              },
+              "responseVersion": {
+                "type": "integer",
+                "description": "0 for an event contract"
+              },
+              "event": {
+                "type": "boolean"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
         }
       }
     }

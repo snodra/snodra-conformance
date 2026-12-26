@@ -21,7 +21,7 @@ use tonic::{Code, Request as GrpcRequest, Response, Status, Streaming};
 use crate::catalogue::{self, Declared, Live};
 use crate::proto::hub_server::{Hub, HubServer};
 use crate::proto::{
-    Cancel, ClientMessage, Heartbeat, Register, RegisterAck, Reply, Request, RequestKind,
+    Cancel, ClientMessage, Heartbeat, Notice, Register, RegisterAck, Reply, Request, RequestKind,
     RequestMode, ServerMessage, TopologyRequest, TopologyResponse, client_message, reply,
     server_message,
 };
@@ -429,6 +429,12 @@ impl Session {
             Some(tx) => tx.send(Ok(wire::server(m))).is_ok(),
             None => false,
         }
+    }
+
+    /// Sends a `Notice` about a contract, as a hub with the snodra-catalog add-on does; `kind` is
+    /// the raw `NoticeKind` value, so a check can send one this hub.proto does not define.
+    pub fn notice(&self, kind: i32, notice: Notice) -> bool {
+        self.send(server_message::Message::Notice(Notice { kind, ..notice }))
     }
 
     /// Sends the `RegisterAck` (for a session in [`AckMode::Manual`]).

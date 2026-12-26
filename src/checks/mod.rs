@@ -210,6 +210,7 @@ pub fn level_1() -> Vec<Check> {
         check!("L1-EMPTY-CONTRACTS", Nothing, catalogue::empty_contracts),
         check!("L1-CONTRACT-REFUSED", Nothing, catalogue::contract_refused),
         check!("L1-CATALOGUE", Hub, catalogue::catalogue),
+        check!("L1-NOTICE", Nothing, catalogue::notice),
     ]
 }
 

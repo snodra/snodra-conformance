@@ -6,7 +6,7 @@
 //! return errors with `?`, the library's own sender. Where the library falls short of a check,
 //! the service does not work around it: the runner reports the gap.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -301,7 +301,7 @@ impl Env {
         }
         // The library's retry policy for every send (docs/contract.md: CONFORMANCE_RETRY_*).
         if let Some((attempts, backoff)) = self.retry {
-            c.hub_retry = Some(RetryPolicy {
+            c.retry = Some(RetryPolicy {
                 max_attempts: attempts,
                 initial_backoff: Duration::from_millis(backoff),
                 ..RetryPolicy::default()
@@ -344,7 +344,12 @@ struct Shared {
     op_done: Notify,
     /// The started app: read by `conformance.View`, taken for the graceful shutdown.
     app: Mutex<Option<SnodraMessaging>>,
+    /// The newest hub notices this instance received, oldest first (`conformance.View.notices`).
+    notices: Mutex<VecDeque<Value>>,
 }
+
+/// How many notices `conformance.View` lists at most (the newest).
+const NOTICES_KEPT: usize = 16;
 
 #[tokio::main]
 async fn main() {
@@ -369,25 +374,30 @@ async fn main() {
         ops: Mutex::new(HashMap::new()),
         op_done: Notify::new(),
         app: Mutex::new(None),
+        notices: Mutex::new(VecDeque::new()),
     });
     let s = Arc::clone(&shared);
     let builder = builder
-        .command::<Echo, _, _>({
+        .on_notice({
+            let s = s.clone();
+            move |n| s.keep_notice(n)
+        })
+        .command_handler::<Echo, _, _>({
             let s = s.clone();
             move |m, ctx| {
                 let s = s.clone();
                 async move { Ok(s.echo(m.0, &ctx)) }
             }
         })
-        .query::<EchoQuery, _, _>({
+        .query_handler::<EchoQuery, _, _>({
             let s = s.clone();
             move |m, ctx| {
                 let s = s.clone();
                 async move { Ok(s.echo(m.0, &ctx)) }
             }
         })
-        .command::<Done, _, _>(|_, _| async { Ok(()) })
-        .command::<Versioned, _, _>({
+        .command_handler::<Done, _, _>(|_, _| async { Ok(()) })
+        .command_handler::<Versioned, _, _>({
             let s = s.clone();
             move |_, ctx| {
                 let s = s.clone();
@@ -399,7 +409,7 @@ async fn main() {
                 }
             }
         })
-        .command::<Sleep, _, _>({
+        .command_handler::<Sleep, _, _>({
             let s = s.clone();
             move |m, _| {
                 let s = s.clone();
@@ -410,7 +420,7 @@ async fn main() {
                 }
             }
         })
-        .query::<SleepQuery, _, _>({
+        .query_handler::<SleepQuery, _, _>({
             let s = s.clone();
             move |m, _| {
                 let s = s.clone();
@@ -424,7 +434,7 @@ async fn main() {
         // An application failure with details: the Rust library's handler error is
         // `MessagingError::RemoteHandler` (its dispatcher maps a handler's failure to it, and its
         // example service raises it the same way); it has no other error that carries details.
-        .command::<Fail, _, _>(|m, _| async move {
+        .command_handler::<Fail, _, _>(|m, _| async move {
             let message = m.0["message"].as_str().unwrap_or("failed").to_string();
             let details = match &m.0["details"] {
                 Value::Null => Vec::new(),
@@ -436,8 +446,8 @@ async fn main() {
                 details,
             })
         })
-        .command::<Strict, _, _>(|m, _| async move { Ok(json!({ "count": m.count })) })
-        .command::<Relay, _, _>({
+        .command_handler::<Strict, _, _>(|m, _| async move { Ok(json!({ "count": m.count })) })
+        .command_handler::<Relay, _, _>({
             let s = s.clone();
             move |m, _| {
                 let s = s.clone();
@@ -447,15 +457,14 @@ async fn main() {
                     let reply = match m.0["target"].as_str() {
                         Some("missing") => {
                             s.sender
-                                .send_command(
-                                    &Missing(m.0["payload"].clone()),
-                                    SendOptions::default(),
-                                )
+                                .commands()
+                                .send(&Missing(m.0["payload"].clone()), SendOptions::default())
                                 .await?
                         }
                         _ => {
                             s.sender
-                                .send_command(
+                                .commands()
+                                .send(
                                     &Probe(m.0["payload"].clone()),
                                     SendOptions {
                                         // A caller token instead of the handled request's.
@@ -471,14 +480,14 @@ async fn main() {
                 }
             }
         })
-        .shared_query::<SharedQuery, _, _>({
+        .shared_query_handler::<SharedQuery, _, _>({
             let s = s.clone();
             move |_, _| {
                 let s = s.clone();
                 async move { Ok(json!({ "service": s.service, "instanceId": s.instance })) }
             }
         })
-        .streaming_query::<Stream, _, _, _>(|m, _| async move {
+        .streaming_query_handler::<Stream, _, _, _>(|m, _| async move {
             let count = m.0["count"].as_u64().unwrap_or(0);
             let delay = Duration::from_millis(m.0["delayMs"].as_u64().unwrap_or(0));
             Ok(futures::stream::unfold(1u64, move |n| async move {
@@ -491,14 +500,14 @@ async fn main() {
                 Some((Ok(json!({ "n": n })), n + 1))
             }))
         })
-        .subscription_query::<Watch, _, _>({
+        .subscription_query_handler::<Watch, _, _>({
             let s = s.clone();
             move |m, _| {
                 let s = s.clone();
                 async move { Ok(json!({ "topic": m.topic, "value": 0, "instanceId": s.instance })) }
             }
         })
-        .command::<Emit, _, _>({
+        .command_handler::<Emit, _, _>({
             let s = s.clone();
             move |m, _| {
                 let s = s.clone();
@@ -525,14 +534,14 @@ async fn main() {
                 }
             }
         })
-        .command::<Send, _, _>({
+        .command_handler::<Send, _, _>({
             let s = s.clone();
             move |m, _| {
                 let s = s.clone();
                 async move { Ok(s.send(m.0).await) }
             }
         })
-        .query::<Outcome, _, _>({
+        .query_handler::<Outcome, _, _>({
             let s = s.clone();
             move |m, _| {
                 let s = s.clone();
@@ -543,7 +552,7 @@ async fn main() {
                 }
             }
         })
-        .query::<View, _, _>({
+        .query_handler::<View, _, _>({
             let s = s.clone();
             move |_, _| {
                 let s = s.clone();
@@ -555,7 +564,7 @@ async fn main() {
     // registered, so a request of it is NO_HANDLER.
     let builder = if env.jwks_url.is_some() {
         builder
-            .command::<Guarded, _, _>(|m, ctx| async move {
+            .command_handler::<Guarded, _, _>(|m, ctx| async move {
                 Ok(json!({ "count": m.count, "user": ctx.user_id() }))
             })
             // An authenticated caller, and not the subject the contract names as refused.
@@ -597,7 +606,7 @@ impl Shared {
     }
 
     fn view(&self) -> Value {
-        json!({
+        let mut view = json!({
             "service": self.service,
             "instanceId": self.instance,
             "hubIds": self.app.lock().unwrap().as_ref().map(|a| a.hub_ids()).unwrap_or_default(),
@@ -605,7 +614,24 @@ impl Shared {
             "subscriptionsServed": self.emitter.open_subscriptions(),
             // A policy is configured (CONFORMANCE_RETRY_*); the Rust library also takes one per call.
             "retry": self.retry,
-        })
+        });
+        view["notices"] = json!(self.notices.lock().unwrap().iter().collect::<Vec<_>>());
+        view
+    }
+
+    fn keep_notice(&self, n: &snodra_messaging::Notice) {
+        let mut notices = self.notices.lock().unwrap();
+        if notices.len() == NOTICES_KEPT {
+            notices.pop_front();
+        }
+        notices.push_back(json!({
+            "kind": n.kind.as_str(),
+            "type": n.type_name,
+            "payloadVersion": n.payload_version,
+            "responseVersion": n.response_version,
+            "event": n.event,
+            "message": n.message,
+        }));
     }
 
     /// The newest refusal of this instance's registration by any hub, as the library keeps it
@@ -698,14 +724,39 @@ impl Shared {
         };
         let payload = spec["payload"].clone();
         let reply = match spec["target"].as_str().unwrap_or("probe") {
-            "probe" => self.sender.send_command(&Probe(payload), options).await,
-            "probe-query" => self.sender.send_query(&ProbeQuery(payload), options).await,
-            "missing" => self.sender.send_command(&Missing(payload), options).await,
-            "echo" => self.sender.send_command(&Echo(payload), options).await,
-            "echo-query" => self.sender.send_query(&EchoQuery(payload), options).await,
-            "shared-query" => self.sender.send_query(&SharedQuery(payload), options).await,
+            "probe" => self.sender.commands().send(&Probe(payload), options).await,
+            "probe-query" => {
+                self.sender
+                    .queries()
+                    .send(&ProbeQuery(payload), options)
+                    .await
+            }
+            "missing" => {
+                self.sender
+                    .commands()
+                    .send(&Missing(payload), options)
+                    .await
+            }
+            "echo" => self.sender.commands().send(&Echo(payload), options).await,
+            "echo-query" => {
+                self.sender
+                    .queries()
+                    .send(&EchoQuery(payload), options)
+                    .await
+            }
+            "shared-query" => {
+                self.sender
+                    .queries()
+                    .send(&SharedQuery(payload), options)
+                    .await
+            }
             "versioned" => {
-                return match self.sender.send_command(&Versioned(payload), options).await {
+                return match self
+                    .sender
+                    .commands()
+                    .send(&Versioned(payload), options)
+                    .await
+                {
                     Ok(answer) => json!({ "result": "ok", "payload": answer }),
                     Err(e) => failed(&e),
                 };
@@ -723,21 +774,25 @@ impl Shared {
             timeout: spec["timeoutMs"].as_u64().map(Duration::from_millis),
             max_results: spec["maxResults"].as_u64().unwrap_or(0) as u32,
             priority: None,
+            retry: None,
         };
         let payload = spec["payload"].clone();
         let result = match spec["target"].as_str().unwrap_or("probe-query") {
             "probe-query" => {
                 self.sender
+                    .queries()
                     .scatter_gather(&ProbeQuery(payload), options)
                     .await
             }
             "echo-query" => {
                 self.sender
+                    .queries()
                     .scatter_gather(&EchoQuery(payload), options)
                     .await
             }
             "shared-query" => {
                 self.sender
+                    .queries()
                     .scatter_gather(&SharedQuery(payload), options)
                     .await
             }
@@ -769,16 +824,23 @@ impl Shared {
             timeout: spec["timeoutMs"].as_u64().map(Duration::from_millis),
             max_results: spec["maxResults"].as_u64().unwrap_or(0) as u32,
             priority: None,
+            retry: None,
             initial_credit: spec["initialCredit"].as_u64().unwrap_or(0) as u32,
         };
         let payload = spec["payload"].clone();
         let opened = match spec["target"].as_str().unwrap_or("probe-stream") {
             "probe-stream" => {
                 self.sender
-                    .stream_owned(&ProbeStream(payload), options)
+                    .queries()
+                    .stream(&ProbeStream(payload), options)
                     .await
             }
-            "stream" => self.sender.stream_owned(&Stream(payload), options).await,
+            "stream" => {
+                self.sender
+                    .queries()
+                    .stream(&Stream(payload), options)
+                    .await
+            }
             other => return json!({ "result": "unsupported", "reason": format!("target {other}") }),
         };
         match opened {
@@ -792,11 +854,17 @@ impl Shared {
             timeout: spec["timeoutMs"].as_u64().map(Duration::from_millis),
             max_results: spec["maxResults"].as_u64().unwrap_or(0) as u32,
             priority: None,
+            retry: None,
             initial_credit: spec["initialCredit"].as_u64().unwrap_or(0) as u32,
         };
         let payload = spec["payload"].clone();
         match spec["target"].as_str().unwrap_or("probe-watch") {
-            "probe-watch" => match self.sender.subscribe(&ProbeWatch(payload), options).await {
+            "probe-watch" => match self
+                .sender
+                .queries()
+                .subscribe(&ProbeWatch(payload), options)
+                .await
+            {
                 Ok(sub) => read_items(sub.updates, spec, vec![sub.initial]).await,
                 Err(e) => failed(&e),
             },
@@ -805,7 +873,7 @@ impl Shared {
                     Ok(q) => q,
                     Err(e) => return json!({ "result": "unsupported", "reason": e.to_string() }),
                 };
-                match self.sender.subscribe(&query, options).await {
+                match self.sender.queries().subscribe(&query, options).await {
                     Ok(sub) => read_items(sub.updates, spec, vec![sub.initial]).await,
                     Err(e) => failed(&e),
                 }

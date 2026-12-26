@@ -8,7 +8,8 @@
 //! no-signature-check, no-tls-verify, mtls-no-reload, renew-late, keep-subscriptions,
 //! no-subscription-limit, retry-after-timeout, case-sensitive-headers, no-subscription-types,
 //! drop-silent-early, token-after-lookup, wrong-mode-code, hop-remaining-timeout, no-contracts,
-//! unversioned, own-schemas, no-version-headers, drain-keeps-contracts, tight-refusal.
+//! unversioned, own-schemas, no-version-headers, drain-keeps-contracts, tight-refusal,
+//! drop-notices.
 //!
 //! Without a violation it is the baseline the mutation test compares against: every check of the
 //! target's group keeps the verdict it has without the violation.
@@ -22,9 +23,9 @@ use base64::Engine;
 use serde_json::{Value, json};
 use snodra_conformance::proto::hub_client::HubClient;
 use snodra_conformance::proto::{
-    ClientMessage, Credentials, Error, Heartbeat, Permits, Register, Reply, ReplyEnd, ReplyPart,
-    Request, RequestKind, RequestMode, ServerMessage, client_message, credentials, reply,
-    server_message,
+    ClientMessage, Credentials, Error, Heartbeat, NoticeKind, Permits, Register, Reply, ReplyEnd,
+    ReplyPart, Request, RequestKind, RequestMode, ServerMessage, client_message, credentials,
+    reply, server_message,
 };
 use snodra_conformance::{rendezvous, wire};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -104,6 +105,8 @@ struct State {
     rejection: Mutex<Option<String>>,
     /// The code of the refusal that ended the latest stream, until the next attempt reads it.
     refused_with: Mutex<Option<tonic::Code>>,
+    /// The hub notices received, oldest first, the newest 16 (what `conformance.View` lists).
+    notices: Mutex<Vec<Value>>,
 }
 
 fn client_files() -> Option<(String, String)> {
@@ -165,6 +168,7 @@ async fn main() {
         op_done: Notify::new(),
         rejection: Mutex::new(None),
         refused_with: Mutex::new(None),
+        notices: Mutex::new(Vec::new()),
     });
     if let Some(url) = var("CONFORMANCE_OAUTH2_TOKEN_URL") {
         let st = Arc::clone(&st);
@@ -718,6 +722,19 @@ async fn one_stream(st: &Arc<State>, i: usize, attempt: u32) -> bool {
                     }
                     Some(S::Reply(r)) => answer(st, &r.request_id, msg),
                     Some(S::Error(e)) => answer(st, &e.request_id, msg),
+                    Some(S::Notice(n)) => {
+                        let kind = match NoticeKind::try_from(n.kind) {
+                            Ok(NoticeKind::Deprecated) => "deprecated",
+                            Ok(NoticeKind::Incompatible) => "incompatible",
+                            _ => "unknown",
+                        };
+                        let mut notices = st.notices.lock().unwrap();
+                        if notices.len() == 16 {
+                            notices.remove(0);
+                        }
+                        notices.push(json!({ "kind": kind, "type": n.r#type, "payloadVersion": n.payload_version,
+                                             "responseVersion": n.response_version, "event": n.event, "message": n.message }));
+                    }
                     _ => {}
                 }
             }
@@ -984,12 +1001,13 @@ async fn unary(st: &Arc<State>, r: &Request, p: &Value) -> client_message::Messa
                 })
                 .map(|c| c.hub_id.lock().unwrap().clone().unwrap_or(c.addr.clone()))
                 .collect();
-            reply_ok(
-                id,
-                &json!({ "service": st.service, "instanceId": st.instance, "hubIds": hubs,
-                         "lastRejection": st.rejection.lock().unwrap().clone(), "subscriptionsServed": st.subs.lock().unwrap().len(),
-                         "retry": st.retry.is_some() }),
-            )
+            let mut view = json!({ "service": st.service, "instanceId": st.instance, "hubIds": hubs,
+                     "lastRejection": st.rejection.lock().unwrap().clone(), "subscriptionsServed": st.subs.lock().unwrap().len(),
+                     "retry": st.retry.is_some() });
+            if !violation("drop-notices") {
+                view["notices"] = json!(st.notices.lock().unwrap().clone());
+            }
+            reply_ok(id, &view)
         }
         "Watch" if id.ends_with("#0") => reply_ok(
             id,
