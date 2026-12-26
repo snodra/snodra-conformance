@@ -837,19 +837,34 @@ pub async fn notice(run: Run) -> CheckResult {
         );
         ensure!(delivered, "the stream closed before the notices were sent");
     }
+    // Every query is bounded by what is left of the window, so the check never waits past it.
     let started = Instant::now();
-    let mut last = Value::Null;
+    let mut last: Option<Value> = None;
     let mut seen: Vec<Value> = Vec::new();
-    while started.elapsed() < NOTICES_WITHIN {
-        if let Ok(v) = s.query("conformance.View", json!({})).await {
+    loop {
+        let left = NOTICES_WITHIN.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            break;
+        }
+        if let Ok(Ok(v)) = tokio::time::timeout(left, s.query("conformance.View", json!({}))).await
+        {
             seen = v["notices"].as_array().cloned().unwrap_or_default();
-            last = v;
-            if seen.len() >= sent.len() {
+            let done = !v["notices"].is_array() || seen.len() >= sent.len();
+            last = Some(v);
+            if done {
                 break;
             }
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let left = NOTICES_WITHIN.saturating_sub(started.elapsed());
+        tokio::time::sleep(left.min(Duration::from_millis(200))).await;
     }
+    let Some(last) = last else {
+        return Err(Problem::Fail(format!(
+            "conformance.View was not answered within {} ms after the hub sent {} notices (a notice is informational: the instance keeps serving)",
+            ms(NOTICES_WITHIN),
+            sent.len()
+        )));
+    };
     ensure!(
         last["notices"].is_array(),
         "conformance.View has no notices array after the hub sent {} notices: {last}",
