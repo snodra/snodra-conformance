@@ -7,9 +7,10 @@
 //! is listed in the conformance page of the Snodra docs
 //! (<https://snodra.damoreira.com/docs/library-authors/conformance/>).
 //!
-//! Not in the script: `ServerMessage.notice`. snodra-server sends a `Notice` only from the lifecycle
-//! the snodra-catalog add-on keeps, and the hub image the tests run never sends one, so there is
-//! nothing to compare the fake hub's notices (`L1-NOTICE`) with until a hub does.
+//! Not in the script: `ServerMessage.notice`. snodra-server sends a `Notice` only from what the
+//! snodra-catalog add-on answers (a deprecation, an incompatible registration), and the tests run
+//! the hub without the add-on and its database, so there is nothing to compare the fake hub's
+//! notices (`L1-NOTICE`) with until they do.
 
 mod support;
 

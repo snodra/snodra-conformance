@@ -109,7 +109,7 @@ jobs:
       # The repository variable SNODRA_SERVER_VERSION, when set, overrides the hub version pinned here.
       - name: the server image every check needs
         env:
-          SERVER: snodra/snodra-server:${{ vars.SNODRA_SERVER_VERSION || '0.11.1' }}
+          SERVER: snodra/snodra-server:${{ vars.SNODRA_SERVER_VERSION || '0.13.1' }}
         run: |
           docker pull "$SERVER"
           docker tag "$SERVER" snodra-server:dev
@@ -160,7 +160,7 @@ jobs:
       # The inputs reach the script only as variables.
       - name: every language sends to every other
         env:
-          SNODRA_SERVER_VERSION: ${{ vars.SNODRA_SERVER_VERSION || '0.11.1' }}
+          SNODRA_SERVER_VERSION: ${{ vars.SNODRA_SERVER_VERSION || '0.13.1' }}
           GO_REF: ${{ inputs.go_ref }}
           KOTLIN_REF: ${{ inputs.kotlin_ref }}
           PYTHON_REF: ${{ inputs.python_ref }}
