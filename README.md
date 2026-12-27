@@ -92,7 +92,8 @@ cargo run --release -- list
 Or build once with `cargo build --release` and run `target/release/snodra-conformance run ...`.
 `run --help` lists every option. Every check starts its own service process and cleans up.
 
-Each release also publishes binaries for Linux and macOS on the
+Each release also publishes binaries for Linux and macOS (macOS when a macOS runner was free; see
+[Releases](#releases)) on the
 [releases page](https://github.com/snodra/snodra-conformance/releases) and the container image
 `snodra/snodra-conformance` (`docker pull snodra/snodra-conformance`). That image
 is distroless and has no shell, so with it `--service-cmd` must name a program inside the image (mount your
@@ -119,13 +120,18 @@ or `perf` is the next patch. Anything else (`docs`, `test`, `chore`, `ci`, `refa
 `style`) releases nothing. Use `feat` and `fix` for what changes the runner's checks, the contract or the
 reference service.
 
-Before anything is tagged, CI builds the new version as the release will: every binary target and the
+Before anything is tagged, CI builds the new version as the release will: every required binary target and the
 amd64 image (the arm64 image is first built by the release, before it pushes anything). Then it commits
 `release: X.Y.Z` (the version in `Cargo.toml` and `Cargo.lock`) and tags `vX.Y.Z`. The release workflow
-builds the binaries again from the tag. Once all of them are built, it pushes the image
+builds the binaries again from the tag. Once every required one is built, it pushes the image
 `snodra/snodra-conformance:X.Y.Z` and checks that the image reports that version. The GitHub release
 comes last, with the binaries attached. Pull before you push: `main` then carries that commit.
 
+- The macOS archives are best-effort: GitHub's macOS runners are often unavailable, so a macOS build that
+  fails, runs past 45 minutes or gets no runner holds nothing back. The tag, the image and the GitHub release
+  go out with the Linux archives, the release notes list the platforms attached and the run shows a
+  warning. Once macOS runners are free, run the `release` workflow by hand with the tag: it builds only
+  the archives the release lacks and attaches them, and pushes the same image again.
 - Below 1.0.0, any `type!:` subject and any line starting `BREAKING CHANGE:` in a message count as a
   minor, never a major. 1.0.0 is declared by hand.
 - A revert (`Revert "feat: ..."`, `revert:`) is not a release reason. The reverted change stays in the
