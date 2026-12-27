@@ -349,7 +349,7 @@ pub async fn catalogue(address: &str) -> Result<Vec<CatalogEntry>, tonic::Status
             .await
             .map_err(|e| tonic::Status::unavailable(format!("cannot reach {address}: {e}")))?;
         CatalogClient::new(channel)
-            .list(ListCatalogRequest {})
+            .list(ListCatalogRequest::default())
             .await
             .map(|r| r.into_inner().entries)
     };
