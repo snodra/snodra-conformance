@@ -2,12 +2,15 @@ name: release
 
 # CI calls this after it pushes a release tag (ci.yml, job `release`): a tag pushed with
 # GITHUB_TOKEN starts no workflow by itself. Run it by hand only to publish an existing tag again,
-# for example to finish a release that failed halfway; nobody pushes tags.
+# for example to finish a release that failed halfway, or to attach the macOS archives later;
+# nobody pushes tags.
 #
 # check (read-only): the tag, its commit, and the version its tree carries.
 # binaries (read-only, binaries.yml): one archive per target, built from that commit, kept as run
-#   artifacts.
-# image (read-only, the Docker Hub login): once every target built, builds the image from that
+#   artifacts. The macOS targets are optional (their runners are often unavailable): the release
+#   goes on without them and says so. Run by hand, it builds only the targets the published release
+#   lacks, so running it again once macOS runners are free attaches the missing archives.
+# image (read-only, the Docker Hub login): once every required target built, builds the image from that
 #   commit, pushes it and checks the version it reports.
 # github-release (write, no Docker Hub login): the GitHub release, last, with the archives.
 # No job that can write to the repository builds anything.
@@ -113,10 +116,12 @@ jobs:
       keep: true
 
   # This job must build while it holds the Docker Hub login: the image is built and pushed in one
-  # step. It has no write access to the repository. It waits for the binaries, so a target that
-  # fails pushes no image.
+  # step. It has no write access to the repository. It waits for the binaries, so a required target
+  # that fails pushes no image (an optional macOS one does not stop it). Pushing the same tags again
+  # is idempotent.
   image:
     needs: [check, binaries]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.binaries.outputs.complete == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -161,12 +166,15 @@ jobs:
             fi
           done
 
-  # Last, once the image is pushed and every archive is built, so a release that failed halfway is
-  # never shown as done (or as the latest). It is a draft until every archive is attached. It holds
-  # the write token, builds nothing, checks nothing out and has no Docker Hub login.
-  # Safe to repeat: an existing release is edited and the archives are replaced.
+  # Last, once the image is pushed and every required archive is built, so a release that failed
+  # halfway is never shown as done (or as the latest). It is a draft until the archives are attached.
+  # It holds the write token, builds nothing, checks nothing out and has no Docker Hub login.
+  # Safe to repeat: an existing release is edited and the archives are replaced (--clobber).
   github-release:
     needs: [check, binaries, image]
+    if: >-
+      ${{ !cancelled() && needs.check.result == 'success' && needs.binaries.outputs.complete == 'true'
+      && needs.image.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -181,29 +189,52 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LATEST: ${{ needs.check.outputs.latest }}
           VERSION: ${{ needs.check.outputs.version }}
-          TARGETS: ${{ needs.binaries.outputs.targets }}
+          REQUIRED: ${{ needs.binaries.outputs.required }}
+          OPTIONAL: ${{ needs.binaries.outputs.optional }}
+          ATTACHED: ${{ needs.binaries.outputs.attached }}
         run: |
+          mkdir -p archives
           ls -l archives
-          # One archive per target and nothing else, or no release (an artifact can expire before
-          # a late re-run).
-          [ -n "$TARGETS" ] || { echo "::error::no target list"; exit 1; }
+          # Exactly one archive per required target, here or already on the release (an artifact
+          # can expire before a late re-run); optional ones attach when they built. Nothing else.
+          [ -n "$REQUIRED" ] || { echo "::error::no required target list"; exit 1; }
           count=0
-          for target in $TARGETS; do
+          present=""
+          missing=""
+          for target in $REQUIRED $OPTIONAL; do
             [[ $target =~ ^[a-z0-9_-]+$ ]] || { echo "::error::not a target name"; exit 1; }
             n=$(find archives -maxdepth 1 -type f -name "snodra-conformance-$TAG-$target.*" | wc -l | tr -d " ")
-            if [ "$n" -ne 1 ]; then
+            if [ "$n" -eq 1 ]; then
+              count=$((count + 1))
+              present="$present $target"
+            elif [ "$n" -eq 0 ] && [[ " $ATTACHED " == *" $target "* ]]; then
+              present="$present $target"
+            elif [ "$n" -eq 0 ] && [[ " $OPTIONAL " == *" $target "* ]]; then
+              missing="$missing $target"
+            else
               echo "::error::$n archives for $target, not 1"
               exit 1
             fi
-            count=$((count + 1))
           done
           total=$(find archives -maxdepth 1 -type f | wc -l | tr -d " ")
           if [ "$total" -ne "$count" ]; then
             echo "::error::$total archives for $count targets"
             exit 1
           fi
-          NOTES="Container image: \`$IMAGE:$VERSION\`
-          Binaries: one archive per target below (Linux musl and gnu on amd64/arm64, macOS amd64/arm64)."
+          platforms=""
+          for os in linux:Linux apple-darwin:macOS windows:Windows; do
+            [[ $present == *"${os%%:*}"* ]] && platforms="$platforms, ${os#*:}"
+          done
+          platforms=${platforms#, }
+          if [ -n "$missing" ]; then
+            echo "::warning::optional targets missing:$missing. Run the release workflow by hand with $TAG once macOS runners are free to attach them."
+            later=" The macOS archives follow: they are attached once a macOS runner is free."
+          else
+            later=""
+          fi
+          IMAGE_NOTE="Container image: \`$IMAGE:$VERSION\`"
+          NOTES="$IMAGE_NOTE
+          Binaries: one archive per target below ($platforms).$later"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "${GITHUB_REPOSITORY#*/} $TAG" --notes "$NOTES"
@@ -212,5 +243,7 @@ jobs:
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
               --title "${GITHUB_REPOSITORY#*/} $TAG" --generate-notes --notes "$NOTES"
           fi
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber archives/*
+          if [ "$count" -gt 0 ]; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber archives/*
+          fi
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$LATEST"

@@ -313,8 +313,13 @@ jobs:
             exit 1
           fi
 
+  # Every required target built (binaries.yml, `complete`): a macOS leg that fails or never gets a
+  # runner does not stop the release; the release attaches the macOS archives when they build.
   push:
     needs: [version, package, binaries, image]
+    if: >-
+      ${{ !cancelled() && needs.version.result == 'success' && needs.package.result == 'success'
+      && needs.image.result == 'success' && needs.binaries.outputs.complete == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -375,7 +380,7 @@ jobs:
   # A tag pushed with GITHUB_TOKEN starts no workflow, so the release runs here.
   release:
     needs: push
-    if: needs.push.outputs.tag != ''
+    if: ${{ !cancelled() && needs.push.result == 'success' && needs.push.outputs.tag != '' }}
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml

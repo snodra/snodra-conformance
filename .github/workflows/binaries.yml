@@ -6,6 +6,11 @@ name: binaries
 #   the tested commit, checks that it gives the tree the package job checked, and builds.
 # - release.yml calls it with the tag's commit and keeps the archives for the GitHub release.
 # Nothing here can write to the repository or holds a publishing secret.
+#
+# The macOS targets are optional: GitHub's macOS runners are often unavailable, so a macOS leg that
+# fails, times out or never gets a runner blocks nothing. `archives` checks that every required
+# target built (or is already attached, see skip-attached) and says which optional ones are missing;
+# the callers gate on its `complete` output, not on the result of this workflow.
 on:
   workflow_call:
     inputs:
@@ -26,13 +31,35 @@ on:
         type: string
         default: ""
       keep:
-        description: Keep the archives as artifacts of the run
+        description: Keep the archives as artifacts of the run (binary-<target>, for the release)
+        type: boolean
+        default: false
+      skip-attached:
+        description: Skip the targets whose archive the published release of v<version> already has
         type: boolean
         default: false
     outputs:
       targets:
-        description: The targets, separated by spaces
+        description: Every target, separated by spaces
         value: ${{ jobs.targets.outputs.targets }}
+      required:
+        description: The targets that must build, separated by spaces
+        value: ${{ jobs.targets.outputs.required }}
+      optional:
+        description: The targets that may be missing (macOS), separated by spaces
+        value: ${{ jobs.targets.outputs.optional }}
+      attached:
+        description: With skip-attached, the targets already on the release (not built)
+        value: ${{ jobs.targets.outputs.attached }}
+      built:
+        description: The targets built in this run
+        value: ${{ jobs.archives.outputs.built }}
+      missing:
+        description: The optional targets neither built nor attached
+        value: ${{ jobs.archives.outputs.missing }}
+      complete:
+        description: true when every required target built or is attached
+        value: ${{ jobs.archives.outputs.complete }}
 
 permissions:
   contents: read
@@ -45,17 +72,22 @@ jobs:
   # Static musl and glibc builds for Linux, native builds for macOS. No Windows build: the runner
   # starts each service instance in a process group of its own, which Windows does not have. protoc
   # comes from a build dependency, so no runner needs a system package. `runs`: the runner can
-  # execute it.
+  # execute it. `optional`: it may be missing.
   targets:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.targets.outputs.matrix }}
       targets: ${{ steps.targets.outputs.targets }}
+      required: ${{ steps.targets.outputs.required }}
+      optional: ${{ steps.targets.outputs.optional }}
+      attached: ${{ steps.targets.outputs.attached }}
     steps:
       - name: the targets
         id: targets
         env:
           VERSION: ${{ inputs.version }}
+          SKIP_ATTACHED: ${{ inputs.skip-attached }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if ! [[ $VERSION =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "::error::the version input is not of the form N.N.N"
@@ -66,11 +98,31 @@ jobs:
             {"target": "aarch64-unknown-linux-musl", "os": "ubuntu-latest", "runs": false},
             {"target": "x86_64-unknown-linux-gnu", "os": "ubuntu-latest", "runs": true},
             {"target": "aarch64-unknown-linux-gnu", "os": "ubuntu-latest", "runs": false},
-            {"target": "x86_64-apple-darwin", "os": "macos-latest", "runs": false},
-            {"target": "aarch64-apple-darwin", "os": "macos-latest", "runs": true}
+            {"target": "x86_64-apple-darwin", "os": "macos-latest", "runs": false, "optional": true},
+            {"target": "aarch64-apple-darwin", "os": "macos-latest", "runs": true, "optional": true}
           ]'
-          echo "matrix=$(jq -c . <<<"$matrix")" >> "$GITHUB_OUTPUT"
-          echo "targets=$(jq -r 'map(.target) | join(" ")' <<<"$matrix")" >> "$GITHUB_OUTPUT"
+          # A release run by hand builds only what its published release lacks (a draft is not
+          # visible to this token, so a half-made release builds everything again).
+          attached=""
+          if [ "$SKIP_ATTACHED" = true ] && assets=$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" \
+              --json isDraft,assets --jq 'select(.isDraft | not) | .assets[].name' 2>/dev/null); then
+            for target in $(jq -r '.[].target' <<<"$matrix"); do
+              n=0
+              while IFS= read -r name; do
+                [[ $name == "snodra-conformance-v$VERSION-$target."* ]] && n=$((n + 1))
+              done <<<"$assets"
+              [ "$n" -eq 1 ] && attached="$attached $target"
+            done
+          fi
+          attached=${attached# }
+          echo "already attached: ${attached:-none}"
+          {
+            echo "matrix=$(jq -c --arg a "$attached" '($a | split(" ")) as $s | map(select(.target as $t | $s | index($t) | not))' <<<"$matrix")"
+            echo "targets=$(jq -r 'map(.target) | join(" ")' <<<"$matrix")"
+            echo "required=$(jq -r 'map(select(.optional != true) | .target) | join(" ")' <<<"$matrix")"
+            echo "optional=$(jq -r 'map(select(.optional == true) | .target) | join(" ")' <<<"$matrix")"
+            echo "attached=$attached"
+          } >> "$GITHUB_OUTPUT"
 
   binaries:
     needs: targets
@@ -123,11 +175,70 @@ jobs:
             echo "::error::$bin reports '$got', not snodra-conformance $VERSION"
             exit 1
           fi
+      # Always kept, so `archives` can tell which targets built. CI's are check-binary-* for a day:
+      # CI calls release.yml in the same run, whose binary-* go to the GitHub release.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: inputs.keep
         with:
-          name: binary-${{ matrix.target }}
+          name: ${{ inputs.keep && 'binary' || 'check-binary' }}-${{ matrix.target }}
           path: ${{ steps.build.outputs.zip || steps.build.outputs.tar }}
           if-no-files-found: error
           overwrite: true
-          retention-days: 30
+          retention-days: ${{ inputs.keep && 30 || 1 }}
+
+  # Exactly one archive per required target (or the target is already attached); an optional target
+  # may be missing, with a warning. Runs whatever the optional legs did.
+  archives:
+    needs: [targets, binaries]
+    if: ${{ !cancelled() && needs.targets.result == 'success' }}
+    runs-on: ubuntu-latest
+    outputs:
+      complete: ${{ steps.check.outputs.complete }}
+      built: ${{ steps.check.outputs.built }}
+      missing: ${{ steps.check.outputs.missing }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ${{ inputs.keep && 'binary' || 'check-binary' }}-*
+          path: archives
+          merge-multiple: true
+      - name: every required target built
+        id: check
+        env:
+          VERSION: ${{ inputs.version }}
+          REQUIRED: ${{ needs.targets.outputs.required }}
+          OPTIONAL: ${{ needs.targets.outputs.optional }}
+          ATTACHED: ${{ needs.targets.outputs.attached }}
+        run: |
+          mkdir -p archives
+          ls -l archives
+          [ -n "$REQUIRED" ] || { echo "::error::no required target list"; exit 1; }
+          built=""
+          missing=""
+          for target in $REQUIRED $OPTIONAL; do
+            [[ $target =~ ^[a-z0-9_-]+$ ]] || { echo "::error::not a target name"; exit 1; }
+            n=$(find archives -maxdepth 1 -type f -name "snodra-conformance-v$VERSION-$target.*" | wc -l | tr -d " ")
+            if [ "$n" -eq 1 ]; then
+              built="$built $target"
+            elif [ "$n" -eq 0 ] && [[ " $ATTACHED " == *" $target "* ]]; then
+              :
+            elif [ "$n" -eq 0 ] && [[ " $OPTIONAL " == *" $target "* ]]; then
+              missing="$missing $target"
+            else
+              echo "::error::$n archives for $target, not 1"
+              exit 1
+            fi
+          done
+          total=$(find archives -maxdepth 1 -type f | wc -l | tr -d " ")
+          count=$(wc -w <<<"$built" | tr -d " ")
+          if [ "$total" -ne "$count" ]; then
+            echo "::error::$total archives for $count targets"
+            exit 1
+          fi
+          if [ -n "$missing" ]; then
+            echo "::warning::optional targets not built:$missing (macOS runners unavailable?). Run the release workflow by hand with the tag later to attach them."
+          fi
+          {
+            echo "built=${built# }"
+            echo "missing=${missing# }"
+            echo "complete=true"
+          } >> "$GITHUB_OUTPUT"
