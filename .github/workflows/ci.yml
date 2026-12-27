@@ -233,6 +233,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tree: ${{ steps.bump.outputs.tree }}
+      matrix: ${{ steps.targets.outputs.matrix }}
+      required: ${{ steps.targets.outputs.required }}
+      optional: ${{ steps.targets.outputs.optional }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -247,6 +250,9 @@ jobs:
           git add -u
           echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
           git diff --cached --stat
+      - name: the release targets
+        id: targets
+        run: scripts/release-targets.sh >> "$GITHUB_OUTPUT"
       - name: the manifest and the lock carry the version
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -258,6 +264,7 @@ jobs:
             "$RUNNER_TEMP/metadata.json"
 
   # Every release target, from the bumped tree (binaries.yml applies the bump and checks the tree).
+  # The macOS legs are optional; `archives` decides, never this call's result or outputs.
   binaries:
     needs: [version, package]
     permissions:
@@ -268,6 +275,34 @@ jobs:
       version: ${{ needs.version.outputs.version }}
       bump: true
       tree: ${{ needs.package.outputs.tree }}
+      matrix: ${{ needs.package.outputs.matrix }}
+
+  # Exactly one archive per required target (scripts/check-archives.sh); a missing optional (macOS)
+  # one only warns. It runs whatever the binaries call concluded: a macOS leg GitHub never finds a
+  # runner for ends `cancelled` without a step, and the call's result and outputs are then not
+  # usable. Its own result is what `push` reads.
+  archives:
+    needs: [version, package, binaries]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.package.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: check-binary-*
+          path: ${{ runner.temp }}/archives
+          merge-multiple: true
+      - name: every required target built
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          REQUIRED: ${{ needs.package.outputs.required }}
+          OPTIONAL: ${{ needs.package.outputs.optional }}
+        run: |
+          ls -l "$RUNNER_TEMP/archives" || true
+          scripts/check-archives.sh "$RUNNER_TEMP/archives" "snodra-conformance-v$VERSION"
 
   # The image from the bumped tree, without login or push, and the version its runner reports.
   # One platform: the release builds the same Dockerfile for arm64 too, and `binaries` builds the
@@ -313,13 +348,14 @@ jobs:
             exit 1
           fi
 
-  # Every required target built (binaries.yml, `complete`): a macOS leg that fails or never gets a
-  # runner does not stop the release; the release attaches the macOS archives when they build.
+  # Every required target built (`archives`): a macOS leg that fails or never gets a runner does
+  # not stop the release; the release attaches the macOS archives when they build. Each need is
+  # named with its result, so the binaries call's own result never counts.
   push:
-    needs: [version, package, binaries, image]
+    needs: [version, package, archives, image]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' && needs.package.result == 'success'
-      && needs.image.result == 'success' && needs.binaries.outputs.complete == 'true' }}
+      && needs.archives.result == 'success' && needs.image.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

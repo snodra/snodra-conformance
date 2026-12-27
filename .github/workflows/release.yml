@@ -5,11 +5,14 @@ name: release
 # for example to finish a release that failed halfway, or to attach the macOS archives later;
 # nobody pushes tags.
 #
-# check (read-only): the tag, its commit, and the version its tree carries.
+# check (read-only): the tag, its commit, the version its tree carries, and the targets
+#   (scripts/release-targets.sh). Run by hand, only the targets the published release lacks.
 # binaries (read-only, binaries.yml): one archive per target, built from that commit, kept as run
 #   artifacts. The macOS targets are optional (their runners are often unavailable): the release
-#   goes on without them and says so. Run by hand, it builds only the targets the published release
-#   lacks, so running it again once macOS runners are free attaches the missing archives.
+#   goes on without them and says so, so running it again by hand once macOS runners are free
+#   attaches the missing archives.
+# archives (read-only): every required target built (scripts/check-archives.sh). The jobs below
+#   read its result, never the binaries call's: a macOS leg without a runner spoils that one.
 # image (read-only, the Docker Hub login): once every required target built, builds the image from that
 #   commit, pushes it and checks the version it reports.
 # github-release (write, no Docker Hub login): the GitHub release, last, with the archives.
@@ -60,6 +63,10 @@ jobs:
       version: ${{ steps.tag.outputs.version }}
       latest: ${{ steps.tag.outputs.latest }}
       commit: ${{ steps.tag.outputs.commit }}
+      matrix: ${{ steps.targets.outputs.matrix }}
+      required: ${{ steps.targets.outputs.required }}
+      optional: ${{ steps.targets.outputs.optional }}
+      attached: ${{ steps.targets.outputs.attached }}
     steps:
       - name: the tag is vN.N.N
         run: |
@@ -102,6 +109,24 @@ jobs:
             echo "::error::the tree of $TAG does not carry the version $version"
             exit 1
           fi
+      # Run by hand, the targets whose archive the published release already has are not built
+      # again (a draft is not visible to this token, so a half-made release builds everything).
+      - name: the targets, and those already attached
+        id: targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          attached=""
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --json isDraft,assets --jq 'select(.isDraft | not) | .assets[].name' 2>/dev/null); then
+            for target in $(scripts/release-targets.sh | sed -n 's/^required=//p;s/^optional=//p'); do
+              n=$(grep -c -F "snodra-conformance-$TAG-$target." <<<"$assets" || true)
+              [ "$n" -eq 1 ] && attached="$attached $target"
+            done
+          fi
+          echo "already attached:${attached:- none}"
+          # shellcheck disable=SC2086 # one argument per target
+          scripts/release-targets.sh $attached >> "$GITHUB_OUTPUT"
 
   # One archive per target (binaries.yml holds the list), built from the tag's commit, checked
   # where the runner can execute it, and kept for github-release. Nothing there can write.
@@ -114,14 +139,41 @@ jobs:
       commit: ${{ needs.check.outputs.commit }}
       version: ${{ needs.check.outputs.version }}
       keep: true
+      matrix: ${{ needs.check.outputs.matrix }}
+
+  # Exactly one archive per required target, built here or already attached; a missing optional
+  # (macOS) one only warns. It runs whatever the binaries call concluded (a leg without a runner
+  # leaves that call's result and outputs unusable), and `image` and `github-release` read its result.
+  archives:
+    needs: [check, binaries]
+    if: ${{ !cancelled() && needs.check.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      # The current scripts: the tag's own tree may predate them.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: binary-*
+          path: ${{ runner.temp }}/archives
+          merge-multiple: true
+      - name: every required target built
+        env:
+          REQUIRED: ${{ needs.check.outputs.required }}
+          OPTIONAL: ${{ needs.check.outputs.optional }}
+          ATTACHED: ${{ needs.check.outputs.attached }}
+        run: |
+          ls -l "$RUNNER_TEMP/archives" || true
+          scripts/check-archives.sh "$RUNNER_TEMP/archives" "snodra-conformance-$TAG"
 
   # This job must build while it holds the Docker Hub login: the image is built and pushed in one
   # step. It has no write access to the repository. It waits for the binaries, so a required target
   # that fails pushes no image (an optional macOS one does not stop it). Pushing the same tags again
   # is idempotent.
   image:
-    needs: [check, binaries]
-    if: ${{ !cancelled() && needs.check.result == 'success' && needs.binaries.outputs.complete == 'true' }}
+    needs: [check, archives]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.archives.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -171,9 +223,9 @@ jobs:
   # It holds the write token, builds nothing, checks nothing out and has no Docker Hub login.
   # Safe to repeat: an existing release is edited and the archives are replaced (--clobber).
   github-release:
-    needs: [check, binaries, image]
+    needs: [check, archives, image]
     if: >-
-      ${{ !cancelled() && needs.check.result == 'success' && needs.binaries.outputs.complete == 'true'
+      ${{ !cancelled() && needs.check.result == 'success' && needs.archives.result == 'success'
       && needs.image.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -189,9 +241,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LATEST: ${{ needs.check.outputs.latest }}
           VERSION: ${{ needs.check.outputs.version }}
-          REQUIRED: ${{ needs.binaries.outputs.required }}
-          OPTIONAL: ${{ needs.binaries.outputs.optional }}
-          ATTACHED: ${{ needs.binaries.outputs.attached }}
+          REQUIRED: ${{ needs.check.outputs.required }}
+          OPTIONAL: ${{ needs.check.outputs.optional }}
+          ATTACHED: ${{ needs.check.outputs.attached }}
         run: |
           mkdir -p archives
           ls -l archives
