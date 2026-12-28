@@ -176,10 +176,11 @@ services:
       SNODRA_SERVER_STATUS_INTERVAL_MS: "4000"
 
   # One KRaft broker. Topics are created by kafka-init, never by a library (the wire rules say
-  # the infrastructure creates them).
+  # the infrastructure creates them). run.sh sets INTEROP_KAFKA_IMAGE from SNODRA_KAFKA_TEST_IMAGE;
+  # SNODRA_KAFKA_TEST_FLAVOUR=redpanda adds compose.redpanda.yaml, which runs Redpanda here instead.
   kafka:
     <<: *store
-    image: apache/kafka@sha256:76af3d0116abbb33b4cd964af410d4921c33d1f663e7a95d5453a9c35a84869b
+    image: ${INTEROP_KAFKA_IMAGE:-apache/kafka@sha256:76af3d0116abbb33b4cd964af410d4921c33d1f663e7a95d5453a9c35a84869b}
     environment:
       CLUSTER_ID: 5L6g3nShT-eMCtK--X86sw
       KAFKA_NODE_ID: "1"
@@ -206,7 +207,8 @@ services:
       start_period: 10s
 
   # The four Kafka families' topics, one partition per language of the run (INTEROP_PARTITIONS:
-  # two for the level-4 run, three for the level-2 subset).
+  # two for the level-4 run, three for the level-2 subset). Always the Apache image: its tools
+  # create the topics on either flavour of broker.
   kafka-init:
     <<: *store
     image: apache/kafka@sha256:76af3d0116abbb33b4cd964af410d4921c33d1f663e7a95d5453a9c35a84869b
@@ -224,6 +226,21 @@ services:
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
             --topic "snodra.interop.${INTEROP_RUN}.$$family" --partitions "$${INTEROP_PARTITIONS:-2}" --replication-factor 1
         done
+
+  # The broker check run.sh runs before the driver (stores/kafka-check.sh): a record round-trips
+  # through a consumer group, and the broker refuses an outside commit while the group has a member.
+  # The Redpanda image only provides rpk, a standalone Kafka client; the broker is `kafka` above.
+  kafka-check:
+    <<: *store
+    image: redpandadata/redpanda:v26.3.2@sha256:ba4172f2ca0b196344b96a41e0ce557ddd3fab46523b0724df313ab87886ecdd
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./stores/kafka-check.sh:/kafka-check.sh:ro
+    entrypoint: ["/bin/bash", "/kafka-check.sh"]
+    environment:
+      INTEROP_RUN: ${INTEROP_RUN:-}
 
   # RabbitMQ with the stream plugin and the single management plugin the diagnostics need. The
   # super stream is created by rabbitmq-init (a library never creates it).

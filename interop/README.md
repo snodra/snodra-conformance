@@ -134,6 +134,11 @@ images pin their base images by multi-architecture index digest. Kafka's pin is 
 `apache/kafka@sha256:76af3d01…` is a `linux/amd64` image manifest, not an index (the same pin the
 add-ons' own tests use), so the stores profile needs an amd64 Docker engine or emulation on an arm64
 host. RabbitMQ, PostgreSQL, MySQL and MongoDB are multi-architecture index digests.
+`SNODRA_KAFKA_TEST_FLAVOUR=redpanda` runs Redpanda (`redpandadata/redpanda:v26.3.2@sha256:ba4172f2…`, one node,
+no topic auto-creation, no initial rebalance delay; `compose.redpanda.yaml`) as the broker instead (default `apache`),
+and `SNODRA_KAFKA_TEST_IMAGE` overrides the flavour's image. Before the driver, `stores/kafka-check.sh` proves on
+either broker that a record round-trips through a consumer group and that an offset commit from outside the group is
+refused while it has a member (`UNKNOWN_MEMBER_ID`). The `kafka-compat` workflow runs this profile on both flavours.
 The profile creates one topic per Kafka family, one RabbitMQ super stream and its dead-letter super
 stream, and runs one `store-interop` process per language, each with one instance per store family
 (`<language>-<family>`, registered as the service `store-interop`). Every topic and super stream has one

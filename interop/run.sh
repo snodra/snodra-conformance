@@ -8,6 +8,8 @@
 #
 # Environment: LANGUAGES (default go,rust,kotlin,python; the stores profile runs
 # go,python,typescript at every level),
+# SNODRA_KAFKA_TEST_FLAVOUR (the stores profile's broker: apache, the default, or redpanda) and
+# SNODRA_KAFKA_TEST_IMAGE (its image; default the flavour's pin, scripts/kafka-flavour.sh),
 # SNODRA_SERVER_VERSION (hub image, default 0.8.0), SNODRA_HUB_PORT (the hub's gRPC host port,
 # default 7000; use 17000 on macOS, where the AirPlay Receiver holds 7000),
 # SNODRA_HUB_HTTP_PORT (the dashboard HTTP host port, default one above SNODRA_HUB_PORT),
@@ -145,14 +147,25 @@ case "$profile" in
     partitions="${INTEROP_PARTITIONS:-$(printf '%s\n' ${languages//,/ } | wc -l | tr -d ' ')}"
     export INTEROP_PARTITIONS="$partitions"
     compose_files=(-f compose.yaml -f compose.level2.yaml)
+    # The Kafka broker: SNODRA_KAFKA_TEST_FLAVOUR (apache or redpanda) and SNODRA_KAFKA_TEST_IMAGE.
+    kafka_flavour="$(sh ../scripts/kafka-flavour.sh)"
+    kafka_image="$(sed -n 's/^image=//p' <<<"$kafka_flavour")"
+    kafka_overlay="$(sed -n 's/^overlay=//p' <<<"$kafka_flavour")"
+    kafka_flavour="$(sed -n 's/^flavour=//p' <<<"$kafka_flavour")"
+    export INTEROP_KAFKA_IMAGE="$kafka_image"
+    if [[ -n "$kafka_overlay" ]]; then compose_files+=(-f "$kafka_overlay"); fi
     services="store-go store-python store-typescript"
     run="${INTEROP_RUN:-$(date +%s)$$}"
     export INTEROP_RUN="$run"
     # shellcheck disable=SC2086 # the service names are a word list
     compose up -d --build --wait hub $services
+    echo "interop: kafka broker $kafka_flavour $(docker inspect --format '{{.Config.Image}}' "$(compose ps -q kafka)")"
     status=0
-    # shellcheck disable=SC2086 # the service names are a word list
-    cargo run -q -p snodra-interop -- stores --hub "127.0.0.1:$port" --hub-api "127.0.0.1:$http_port" --languages "$languages" --run "$run" --stores-level "$stores_level" ${strict[@]+"${strict[@]}"} || status=$?
+    compose run --rm --no-deps kafka-check || status=$?
+    if ((status == 0)); then
+      # shellcheck disable=SC2086 # the service names are a word list
+      cargo run -q -p snodra-interop -- stores --hub "127.0.0.1:$port" --hub-api "127.0.0.1:$http_port" --languages "$languages" --run "$run" --stores-level "$stores_level" ${strict[@]+"${strict[@]}"} || status=$?
+    fi
     # The languages, not the compose services: the summary names each library's commit.
     print_refs go python typescript
     if ((status != 0)); then
