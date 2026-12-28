@@ -24,11 +24,21 @@ check() {
   fi
 }
 
-check "apache by default"         -        -          "flavour=apache image=$APACHE overlay="
-check "apache by name"            apache   -          "flavour=apache image=$APACHE overlay="
-check "redpanda by name"          redpanda -          "flavour=redpanda image=$REDPANDA overlay=compose.redpanda.yaml"
-check "the image overrides apache"   apache   my/kafka:1 "flavour=apache image=my/kafka:1 overlay="
-check "the image overrides redpanda" redpanda my/rp:1    "flavour=redpanda image=my/rp:1 overlay=compose.redpanda.yaml"
+check "apache by default"         -        -          "flavour=apache image=$APACHE overlay= tools=$APACHE client=$REDPANDA"
+check "apache by name"            apache   -          "flavour=apache image=$APACHE overlay= tools=$APACHE client=$REDPANDA"
+check "redpanda by name"          redpanda -          "flavour=redpanda image=$REDPANDA overlay=compose.redpanda.yaml tools=$APACHE client=$REDPANDA"
+check "the image overrides apache"   apache   my/kafka:1 "flavour=apache image=my/kafka:1 overlay= tools=$APACHE client=$REDPANDA"
+check "the image overrides redpanda" redpanda my/rp:1    "flavour=redpanda image=my/rp:1 overlay=compose.redpanda.yaml tools=$APACHE client=$REDPANDA"
 check "an unknown flavour fails"  confluent -         "exit 2: SNODRA_KAFKA_TEST_FLAVOUR=confluent is not a Kafka test flavour: use apache or redpanda"
+
+# The compose files name no Kafka image: they take them from the variables run.sh exports from
+# this helper, so a pin bumped here is the pin every service runs.
+pins=$(grep -nE 'apache/kafka[:@]|redpandadata/redpanda[:@]' ../interop/*.yaml)
+if [ -z "$pins" ]; then
+  echo "ok   the compose files name no Kafka image"
+else
+  echo "FAIL the compose files name a Kafka image (use the variables run.sh exports): $pins"
+  failed=1
+fi
 
 exit $failed

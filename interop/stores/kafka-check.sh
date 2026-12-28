@@ -21,9 +21,10 @@ describe() { rpk group describe "$group" --format json 2>&1 || true; }
 rpk topic create "$topic" -p 1 -r 1 >/dev/null || fail "creating $topic"
 echo value-1 | rpk topic produce "$topic" -k key-1 -H snodra-check:1 >/dev/null || fail "producing to $topic"
 
-# The member reads the record and stays in the group (no -n: it keeps consuming until killed).
+# The member reads the record and stays in the group (no -n: it keeps consuming until killed). Its
+# 300 s bound outlasts the two 60 s waits it must stay for, with every rpk call's 30 s on top.
 out=$(mktemp)
-timeout 180 /usr/bin/rpk -X brokers=kafka:9092 topic consume "$topic" -g "$group" -b range \
+timeout 300 /usr/bin/rpk -X brokers=kafka:9092 topic consume "$topic" -g "$group" -b range \
   -f '%k|%v|%h{%k=%v}\n' >"$out" 2>&1 &
 member=$!
 
@@ -36,8 +37,8 @@ done
 echo "ok   broker: a record round-trips with its key and header through the group $group"
 
 deadline=$((SECONDS + 60))
-until d=$(describe) && grep -q '"state":"Stable"' <<<"$d" && grep -q '"balancer":"range"' <<<"$d" \
-  && grep -q '"members":1,' <<<"$d"; do
+until d=$(describe) && grep -Eq '"state":[[:space:]]*"Stable"' <<<"$d" \
+  && grep -Eq '"balancer":[[:space:]]*"range"' <<<"$d" && grep -Eq '"members":[[:space:]]*1[,}]' <<<"$d"; do
   ((SECONDS < deadline)) || fail "the group did not show one stable range member within 60 s: $d"
   sleep 0.5
 done
@@ -53,7 +54,7 @@ echo "ok   broker: refuses an outside commit with UNKNOWN_MEMBER_ID while the gr
 kill "$member" 2>/dev/null || true
 wait "$member" 2>/dev/null || true
 deadline=$((SECONDS + 60))
-until d=$(describe) && grep -q '"members":0,' <<<"$d"; do
+until d=$(describe) && grep -Eq '"members":[[:space:]]*0[,}]' <<<"$d"; do
   ((SECONDS < deadline)) || fail "the group kept a member 60 s after its consumer stopped: $d"
   sleep 0.5
 done

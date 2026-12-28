@@ -151,8 +151,10 @@ case "$profile" in
     kafka_flavour="$(sh ../scripts/kafka-flavour.sh)"
     kafka_image="$(sed -n 's/^image=//p' <<<"$kafka_flavour")"
     kafka_overlay="$(sed -n 's/^overlay=//p' <<<"$kafka_flavour")"
+    INTEROP_KAFKA_TOOLS_IMAGE="$(sed -n 's/^tools=//p' <<<"$kafka_flavour")"
+    INTEROP_KAFKA_CLIENT_IMAGE="$(sed -n 's/^client=//p' <<<"$kafka_flavour")"
     kafka_flavour="$(sed -n 's/^flavour=//p' <<<"$kafka_flavour")"
-    export INTEROP_KAFKA_IMAGE="$kafka_image"
+    export INTEROP_KAFKA_IMAGE="$kafka_image" INTEROP_KAFKA_TOOLS_IMAGE INTEROP_KAFKA_CLIENT_IMAGE
     if [[ -n "$kafka_overlay" ]]; then compose_files+=(-f "$kafka_overlay"); fi
     services="store-go store-python store-typescript"
     run="${INTEROP_RUN:-$(date +%s)$$}"

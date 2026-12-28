@@ -138,7 +138,10 @@ host. RabbitMQ, PostgreSQL, MySQL and MongoDB are multi-architecture index diges
 no topic auto-creation, no initial rebalance delay; `compose.redpanda.yaml`) as the broker instead (default `apache`),
 and `SNODRA_KAFKA_TEST_IMAGE` overrides the flavour's image. Before the driver, `stores/kafka-check.sh` proves on
 either broker that a record round-trips through a consumer group and that an offset commit from outside the group is
-refused while it has a member (`UNKNOWN_MEMBER_ID`). The `kafka-compat` workflow runs this profile on both flavours.
+refused while it has a member (`UNKNOWN_MEMBER_ID`); it runs `rpk` from the pinned Redpanda image on either flavour, so
+an Apache run pulls that image too, and a failed check stops the run before the driver. The images are named once,
+in `scripts/kafka-flavour.sh`, and `run.sh` passes them to compose. The `kafka-compat` workflow runs this profile on
+both flavours.
 The profile creates one topic per Kafka family, one RabbitMQ super stream and its dead-letter super
 stream, and runs one `store-interop` process per language, each with one instance per store family
 (`<language>-<family>`, registered as the service `store-interop`). Every topic and super stream has one

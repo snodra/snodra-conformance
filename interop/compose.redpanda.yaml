@@ -1,11 +1,10 @@
 # The stores profile's Kafka broker as Redpanda instead of Apache Kafka. run.sh adds this file when
-# SNODRA_KAFKA_TEST_FLAVOUR=redpanda (scripts/kafka-flavour.sh) and sets INTEROP_KAFKA_IMAGE to the
-# flavour's image. Configured like the Apache broker: one node, replication factor 1, no topic
-# auto-creation and no initial rebalance delay. kafka-init keeps creating the topics with the
+# SNODRA_KAFKA_TEST_FLAVOUR=redpanda (scripts/kafka-flavour.sh) and sets INTEROP_KAFKA_IMAGE, the
+# image compose.yaml's `kafka` service takes, to the flavour's image. Configured like the Apache
+# broker: one node, replication factor 1, no topic auto-creation and no initial rebalance delay. kafka-init keeps creating the topics with the
 # Apache image's kafka-topics.sh against kafka:9092, as it does for Apache.
 services:
   kafka:
-    image: ${INTEROP_KAFKA_IMAGE:-redpandadata/redpanda:v26.3.2@sha256:ba4172f2ca0b196344b96a41e0ce557ddd3fab46523b0724df313ab87886ecdd}
     environment: !reset {}
     command:
       - redpanda

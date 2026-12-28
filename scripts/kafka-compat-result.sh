@@ -2,10 +2,12 @@
 # The kafka-compat result line of one stores-profile run, from its log (run.sh's output):
 #   kafka-compat <flavour> <image>: <passed>/<total> passed
 #   kafka-compat <flavour> <image>: failed: <names>
-# <passed> counts the `ok` lines (the broker check's and the driver's). The run fails when the broker never started as the flavour's image, when the broker
-# check did not pass all three of its checks, when the driver's summary line (`stores: level …
-# scenarios passed`, printed only when every required scenario ran) is missing, or when nothing
-# passed. Exit 0 only on a passing run. Reads SNODRA_KAFKA_TEST_FLAVOUR / SNODRA_KAFKA_TEST_IMAGE
+# <passed> counts the `ok` lines (the broker check's and the driver's). The driver's line count
+# varies with the level and the run, so <total> equals <passed> on a passing run: completeness is
+# proved by the driver's summary line, which it prints only when every required scenario ran. The
+# run fails when the broker never started as the flavour's image, when the broker check did not
+# pass all three of its checks, when that summary line (`stores: level … scenarios passed`) is
+# missing, or when nothing passed. Exit 0 only on a passing run. Reads SNODRA_KAFKA_TEST_FLAVOUR / SNODRA_KAFKA_TEST_IMAGE
 # like run.sh does.
 set -euo pipefail
 

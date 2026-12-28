@@ -13,7 +13,8 @@ on:
 permissions:
   contents: read
 
-# The event is in the group, so a push to main cannot cancel the weekly run.
+# The event is in the group, so a push to main cannot cancel the weekly run; a newer push to main
+# cancels the older push's run (the job is informational).
 concurrency:
   group: kafka-compat-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
