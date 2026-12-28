@@ -1664,6 +1664,17 @@ async fn reset_scenario(
                     })
                 })
             })
+            // And for every instance that reports a range's segment to report its replayUntil, as
+            // the check below requires: the reset's rebalance moves segments, and an instance's
+            // report from before its new assignment still lists a segment it no longer holds,
+            // without the range.
+            && reset.ranges.iter().all(|range| {
+                p.instances.iter().all(|instance| {
+                    instance.report.segments.iter().all(|segment| {
+                        segment.segment != range.segment || segment.replay_until == range.until
+                    })
+                })
+            })
     })
     .await
     .map_err(|e| format!("after the reset: {e}"))?;
