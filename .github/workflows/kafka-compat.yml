@@ -1,0 +1,56 @@
+name: kafka-compat
+
+# The interop stores profile (interop/README.md) on each Kafka broker flavour: the Go, Python and
+# TypeScript probes share one broker, Apache Kafka or Redpanda (SNODRA_KAFKA_TEST_FLAVOUR), and the
+# broker check runs before the driver. Informational: nothing in ci.yml or release.yml needs it.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The event is in the group, so a push to main cannot cancel the weekly run.
+concurrency:
+  group: kafka-compat-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  kafka-compat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        flavour: [apache, redpanda]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-23
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: the stores profile on ${{ matrix.flavour }}
+        env:
+          SNODRA_SERVER_VERSION: ${{ vars.SNODRA_SERVER_VERSION || '0.13.1' }}
+          SNODRA_KAFKA_TEST_FLAVOUR: ${{ matrix.flavour }}
+          INTEROP_STRICT: "1"
+        run: |
+          set -o pipefail
+          interop/run.sh --profile stores 2>&1 | tee "$RUNNER_TEMP/stores.log"
+      - name: result
+        if: ${{ !cancelled() }}
+        env:
+          SNODRA_KAFKA_TEST_FLAVOUR: ${{ matrix.flavour }}
+        run: scripts/kafka-compat-result.sh "$RUNNER_TEMP/stores.log" | tee -a "$GITHUB_STEP_SUMMARY"
