@@ -141,7 +141,8 @@ either broker that a record round-trips through a consumer group and that an off
 refused while it has a member (`UNKNOWN_MEMBER_ID`); it runs `rpk` from the pinned Redpanda image on either flavour, so
 an Apache run pulls that image too, and a failed check stops the run before the driver. The images are named once,
 in `scripts/kafka-flavour.sh`, and `run.sh` passes them to compose. The `kafka-compat` workflow runs this profile on
-both flavours.
+both flavours on every push to `main` and weekly; the results:
+<https://snodra.damoreira.com/docs/add-ons/kafka-compatible-brokers/>.
 The profile creates one topic per Kafka family, one RabbitMQ super stream and its dead-letter super
 stream, and runs one `store-interop` process per language, each with one instance per store family
 (`<language>-<family>`, registered as the service `store-interop`). Every topic and super stream has one
